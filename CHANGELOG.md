@@ -4,7 +4,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [S
 
 ## [Unreleased]
 
-## [0.3.3] - 2026-12-10
+## [0.4.0] - 2026-12-10
 
 ### Added
 
@@ -482,7 +482,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [S
 
 - README `MAX_RETRY_ATTEMPTS` default matches runtime (`3`).
 
-[0.3.3]: https://github.com/NivaldoFarias/translate-react/releases/tag/v0.3.3
+[0.4.0]: https://github.com/NivaldoFarias/translate-react/releases/tag/v0.4.0
 [0.3.2]: https://github.com/NivaldoFarias/translate-react/releases/tag/v0.3.2
 [0.3.1]: https://github.com/NivaldoFarias/translate-react/releases/tag/v0.3.1
 [0.3.0]: https://github.com/NivaldoFarias/translate-react/releases/tag/v0.3.0
