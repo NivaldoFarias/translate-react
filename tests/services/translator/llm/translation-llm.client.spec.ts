@@ -395,9 +395,7 @@ describe("TranslationLlmClient", () => {
 				{ segmentId: "root/paragraph#0", source: 'Click "Reset" on the sandbox.' },
 			]);
 
-			expect(envelope.items).toEqual([
-				{ segmentId: "root/paragraph#0", translated: "Clique em " },
-			]);
+			expect(envelope.items).toEqual([{ segmentId: "root/paragraph#0", translated: "Clique em " }]);
 			expect(mockChatCompletionsCreate).toHaveBeenCalledTimes(2);
 		});
 
