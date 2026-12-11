@@ -43,6 +43,20 @@ describe("segment-batch-quote-cut.util", () => {
 			expect(isSegmentLikelyCutAtStraightQuote(SHORT_QUOTED_SOURCE, translated)).toBe(false);
 		});
 
+		test("flags a code comment cut down to its prefix", () => {
+			const source = '// Transition type for the cause "nav forward"';
+			const translated = "// Tipo de transição para a causa ";
+
+			expect(isSegmentLikelyCutAtStraightQuote(source, translated)).toBe(true);
+		});
+
+		test("accepts a translation that dropped the quotes but kept the whole sentence", () => {
+			const source = '// Animate each item in list ("what")';
+			const translated = "// Animar cada item na lista (o que)";
+
+			expect(isSegmentLikelyCutAtStraightQuote(source, translated)).toBe(false);
+		});
+
 		test("ignores sources without a quoted span", () => {
 			expect(isSegmentLikelyCutAtStraightQuote("Hello world", "Olá")).toBe(false);
 		});
