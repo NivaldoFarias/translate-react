@@ -504,7 +504,7 @@ describe("TranslatorService", () => {
 					"Title": "Título",
 					"Section": "Seção",
 					"To opt-in, wrap it.": "Para optar, envolva.",
-					'// "what" to animate.': "// o que animar.",
+					"// “what” to animate.": "// o que animar.",
 					"After": "Depois.",
 				});
 
@@ -514,7 +514,7 @@ describe("TranslatorService", () => {
 				const segmentSources = collectSegmentBatchSources().join("\n");
 
 				expect(segmentSources).toContain("To opt-in, wrap it.");
-				expect(segmentSources).toContain('// "what" to animate.');
+				expect(segmentSources).toContain("// “what” to animate.");
 				expect(segmentSources).not.toContain("animate me");
 			});
 
@@ -611,7 +611,7 @@ describe("TranslatorService", () => {
 
 				mockSegmentAwareTranslation({
 					"Title": "Título",
-					'// "what" to animate.': "// o que animar.",
+					"// “what” to animate.": "// o que animar.",
 				});
 
 				const file = createTranslationFileFixture({ content: markdown });
@@ -619,7 +619,7 @@ describe("TranslatorService", () => {
 
 				const segmentSources = collectSegmentBatchSources().join("\n");
 
-				expect(segmentSources).toContain('// "what" to animate.');
+				expect(segmentSources).toContain("// “what” to animate.");
 				expect(segmentSources).not.toContain("animate me");
 			});
 		});

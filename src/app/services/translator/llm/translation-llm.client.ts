@@ -51,7 +51,11 @@ import {
 	buildOpaqueSegmentBatchPayload,
 	remapOpaqueSegmentBatchResponseItems,
 } from "./segment-batch-opaque-id.util";
-import { findSegmentIdsCutAtStraightQuote } from "./segment-batch-quote-cut.util";
+import {
+	findSegmentIdsCutAtStraightQuote,
+	protectStraightQuotesInSegment,
+	restoreStraightQuotes,
+} from "./segment-batch-quote-cut.util";
 import {
 	extractTranslationLlmUsageFromCompletion,
 	mergeTranslationLlmUsageSnapshots,
@@ -561,7 +565,9 @@ export class TranslationLlmClient {
 		const batchCallStartTime = Date.now();
 
 		while (pendingItems.length > 0) {
-			const { llmItems, realSegmentIdByOpaqueId } = buildOpaqueSegmentBatchPayload(pendingItems);
+			const { llmItems, realSegmentIdByOpaqueId } = buildOpaqueSegmentBatchPayload(
+				pendingItems.map(protectStraightQuotesInSegment),
+			);
 			const pendingUserMessage = JSON.stringify(
 				segmentBatchRequestEnvelopeSchema.parse({ items: llmItems }),
 			);
@@ -601,8 +607,13 @@ export class TranslationLlmClient {
 			);
 
 			for (const item of remappedItems) {
-				if (pendingItems.some((pendingItem) => pendingItem.segmentId === item.segmentId)) {
-					translations.set(item.segmentId, item.translated);
+				const pendingItem = pendingItems.find((pending) => pending.segmentId === item.segmentId);
+
+				if (pendingItem) {
+					translations.set(
+						item.segmentId,
+						restoreStraightQuotes(pendingItem.source, item.translated),
+					);
 				}
 			}
 

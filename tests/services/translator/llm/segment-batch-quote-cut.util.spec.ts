@@ -3,6 +3,8 @@ import { describe, expect, test } from "bun:test";
 import {
 	findSegmentIdsCutAtStraightQuote,
 	isSegmentLikelyCutAtStraightQuote,
+	protectStraightQuotesInSegment,
+	restoreStraightQuotes,
 } from "@/app/services/translator/llm/segment-batch-quote-cut.util";
 
 const BACK_LINK_SOURCE = 'Try searching for a video, selecting it, and clicking "back":';
@@ -90,6 +92,49 @@ describe("segment-batch-quote-cut.util", () => {
 			const requestedItems = [{ segmentId: "a#0", source: 'Click "Reset".' }];
 
 			expect(findSegmentIdsCutAtStraightQuote(requestedItems, new Map())).toEqual([]);
+		});
+	});
+
+	describe("protectStraightQuotesInSegment", () => {
+		test("turns straight double quotes into curly pairs", () => {
+			const item = { segmentId: "a#0", source: 'Add a header for "6 Videos" and "Back":' };
+
+			expect(protectStraightQuotesInSegment(item)).toEqual({
+				segmentId: "a#0",
+				source: "Add a header for “6 Videos” and “Back”:",
+			});
+		});
+
+		test("leaves a source without straight quotes unchanged", () => {
+			const item = { segmentId: "a#0", source: "Hello world" };
+
+			expect(protectStraightQuotesInSegment(item)).toBe(item);
+		});
+
+		test("leaves a source that already has curly quotes unchanged", () => {
+			const item = { segmentId: "a#0", source: 'Mixed “curly” and "straight"' };
+
+			expect(protectStraightQuotesInSegment(item)).toBe(item);
+		});
+	});
+
+	describe("restoreStraightQuotes", () => {
+		test("turns curly quotes back into straight ones for a protected source", () => {
+			const translated = "Clique em “voltar”.";
+
+			expect(restoreStraightQuotes('Click "back".', translated)).toBe('Clique em "voltar".');
+		});
+
+		test("keeps guillemets the model chose", () => {
+			const translated = "Нажмите «назад».";
+
+			expect(restoreStraightQuotes('Click "back".', translated)).toBe(translated);
+		});
+
+		test("leaves translations of unprotected sources unchanged", () => {
+			const translated = "Olá “mundo”";
+
+			expect(restoreStraightQuotes("Hello world", translated)).toBe(translated);
 		});
 	});
 });

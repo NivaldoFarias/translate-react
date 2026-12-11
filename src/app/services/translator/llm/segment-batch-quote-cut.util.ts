@@ -78,3 +78,67 @@ export function findSegmentIdsCutAtStraightQuote(
 		})
 		.map((item) => item.segmentId);
 }
+
+/** Left and right curly double quotes sent in place of straight ones */
+const CURLY_DOUBLE_QUOTE_PATTERN = /[“”]/g;
+
+/** Non-global form of {@link CURLY_DOUBLE_QUOTE_PATTERN} for `test`, which keeps no state */
+const HAS_CURLY_DOUBLE_QUOTE_PATTERN = /[“”]/;
+
+/**
+ * Returns `true` when a source's straight double quotes can be swapped for curly ones and
+ * swapped back after translation without changing quotes the author wrote.
+ *
+ * @param source Source segment text
+ *
+ * @returns Whether the source has straight double quotes and no curly ones
+ */
+function canSwapStraightQuotes(source: string) {
+	return source.includes('"') && !HAS_CURLY_DOUBLE_QUOTE_PATTERN.test(source);
+}
+
+/**
+ * Replaces straight double quotes in a segment source with curly quotes before it is sent.
+ *
+ * Instructions alone don't stop every model from copying a straight `"` into its JSON reply,
+ * which closes the string and drops the rest of the segment. A curly quote can't end a JSON
+ * string, so the model can copy it safely. {@link restoreStraightQuotes} swaps it back.
+ *
+ * @param item Segment batch item with its original source
+ *
+ * @returns The same item, with straight double quotes in `source` turned into curly pairs
+ *
+ * @example
+ * ```typescript
+ * protectStraightQuotesInSegment({ segmentId: "a#0", source: 'Click "back".' });
+ * // => { segmentId: "a#0", source: "Click “back”." }
+ * ```
+ */
+export function protectStraightQuotesInSegment(item: SegmentBatchRequestItem) {
+	if (!canSwapStraightQuotes(item.source)) return item;
+
+	let quoteIndex = 0;
+	const source = item.source.replace(STRAIGHT_DOUBLE_QUOTE_PATTERN, () => {
+		const quote = quoteIndex % 2 === 0 ? "“" : "”";
+		quoteIndex += 1;
+
+		return quote;
+	});
+
+	return { ...item, source };
+}
+
+/**
+ * Turns curly double quotes in a translation back into straight ones when its source was
+ * protected by {@link protectStraightQuotesInSegment}.
+ *
+ * @param source Original segment source, before protection
+ * @param translated Translated segment text returned by the model
+ *
+ * @returns Translation with the source's straight-quote style restored
+ */
+export function restoreStraightQuotes(source: string, translated: string) {
+	if (!canSwapStraightQuotes(source)) return translated;
+
+	return translated.replace(CURLY_DOUBLE_QUOTE_PATTERN, '"');
+}

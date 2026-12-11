@@ -382,6 +382,29 @@ describe("TranslationLlmClient", () => {
 			expect(mockChatCompletionsCreate).toHaveBeenCalledTimes(2);
 		});
 
+		test("sends straight quotes as curly ones and restores them in the translation", async () => {
+			mockChatCompletionsCreate.mockResolvedValue(
+				createChatCompletionFixture(
+					createSegmentBatchLlmJsonContent([
+						{ segmentId: "s0", translated: "Clique em “voltar”." },
+					]),
+				),
+			);
+
+			const file = createTranslationFileFixture({ content: "# Hi\n\nHello world" });
+
+			const { envelope } = await llmClient.callLanguageModelSegmentBatch(file, [
+				{ segmentId: "root/paragraph#0", source: 'Click "back".' },
+			]);
+
+			const sentPayload = JSON.stringify(mockChatCompletionsCreate.mock.calls[0]);
+
+			expect(sentPayload).toContain("Click “back”.");
+			expect(envelope.items).toEqual([
+				{ segmentId: "root/paragraph#0", translated: 'Clique em "voltar".' },
+			]);
+		});
+
 		test("keeps a quote-cut translation after one retry instead of failing the batch", async () => {
 			mockChatCompletionsCreate.mockResolvedValue(
 				createChatCompletionFixture(
