@@ -338,6 +338,69 @@ describe("TranslationLlmClient", () => {
 			expect(mockChatCompletionsCreate).toHaveBeenCalledTimes(2);
 		});
 
+		test("requests a segment again when its translation looks cut at a straight double quote", async () => {
+			mockChatCompletionsCreate
+				.mockResolvedValueOnce(
+					createChatCompletionFixture(
+						createSegmentBatchLlmJsonContent([
+							{ segmentId: "s0", translated: "Olá mundo" },
+							{
+								segmentId: "s1",
+								translated: "Tente buscar um vídeo, selecioná-lo e clicar em ",
+							},
+						]),
+					),
+				)
+				.mockResolvedValueOnce(
+					createChatCompletionFixture(
+						createSegmentBatchLlmJsonContent([
+							{
+								segmentId: "s0",
+								translated: "Tente buscar um vídeo, selecioná-lo e clicar em «voltar»:",
+							},
+						]),
+					),
+				);
+
+			const file = createTranslationFileFixture({ content: "# Hi\n\nHello world" });
+
+			const { envelope } = await llmClient.callLanguageModelSegmentBatch(file, [
+				{ segmentId: "root/paragraph#0", source: "Hello world" },
+				{
+					segmentId: "root/paragraph#1",
+					source: 'Try searching for a video, selecting it, and clicking "back":',
+				},
+			]);
+
+			expect(envelope.items).toEqual([
+				{ segmentId: "root/paragraph#0", translated: "Olá mundo" },
+				{
+					segmentId: "root/paragraph#1",
+					translated: "Tente buscar um vídeo, selecioná-lo e clicar em «voltar»:",
+				},
+			]);
+			expect(mockChatCompletionsCreate).toHaveBeenCalledTimes(2);
+		});
+
+		test("keeps a quote-cut translation after one retry instead of failing the batch", async () => {
+			mockChatCompletionsCreate.mockResolvedValue(
+				createChatCompletionFixture(
+					createSegmentBatchLlmJsonContent([{ segmentId: "s0", translated: "Clique em " }]),
+				),
+			);
+
+			const file = createTranslationFileFixture({ content: "# Hi\n\nHello world" });
+
+			const { envelope } = await llmClient.callLanguageModelSegmentBatch(file, [
+				{ segmentId: "root/paragraph#0", source: 'Click "Reset" on the sandbox.' },
+			]);
+
+			expect(envelope.items).toEqual([
+				{ segmentId: "root/paragraph#0", translated: "Clique em " },
+			]);
+			expect(mockChatCompletionsCreate).toHaveBeenCalledTimes(2);
+		});
+
 		test("throws ApplicationError with id mismatch diagnostics when response segment ids do not match request", async () => {
 			mockChatCompletionsCreate.mockResolvedValue(
 				createChatCompletionFixture(

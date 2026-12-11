@@ -4,6 +4,10 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [S
 
 ## [Unreleased]
 
+### Fixed
+
+- Segment translations no longer lose the rest of a sentence at a quoted word. When the model copied an unescaped `"` into its JSON reply, the string closed early and the text after it was dropped, while the reply still parsed (seen in pt-br with Nemotron 3 Ultra). The segment prompt now asks for escaped or locale quotation marks, and a segment that comes back with no quotation marks and shorter than its source is requested once more before it's kept.
+
 ## [0.4.0] - 2026-12-10
 
 ### Added

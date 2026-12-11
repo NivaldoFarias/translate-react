@@ -51,6 +51,7 @@ import {
 	buildOpaqueSegmentBatchPayload,
 	remapOpaqueSegmentBatchResponseItems,
 } from "./segment-batch-opaque-id.util";
+import { findSegmentIdsCutAtStraightQuote } from "./segment-batch-quote-cut.util";
 import {
 	extractTranslationLlmUsageFromCompletion,
 	mergeTranslationLlmUsageSnapshots,
@@ -556,6 +557,7 @@ export class TranslationLlmClient {
 		let pendingItems = [...batchItems];
 		let aggregatedUsage: ReturnType<typeof extractTranslationLlmUsageFromCompletion> = null;
 		let partialFollowUpRound = 0;
+		const quoteCutRetriedIds = new Set<string>();
 		const batchCallStartTime = Date.now();
 
 		while (pendingItems.length > 0) {
@@ -604,6 +606,13 @@ export class TranslationLlmClient {
 				}
 			}
 
+			const quoteCutIds = this.dropSegmentsCutAtStraightQuote(
+				file,
+				pendingItems,
+				translations,
+				quoteCutRetriedIds,
+			);
+
 			const stillMissing = batchItems.filter((item) => !translations.has(item.segmentId));
 
 			if (stillMissing.length === 0) {
@@ -633,8 +642,12 @@ export class TranslationLlmClient {
 			}
 
 			const idMismatch = analyzeSegmentBatchIdMismatch(pendingItems, remappedItems);
+			const onlyQuoteCutRetries =
+				quoteCutIds.length > 0 &&
+				idMismatch.extraIds.length === 0 &&
+				idMismatch.duplicateResponseIds.length === 0;
 
-			if (!isPartialSegmentBatchRetryEligible(idMismatch)) {
+			if (!isPartialSegmentBatchRetryEligible(idMismatch) && !onlyQuoteCutRetries) {
 				this.throwSegmentBatchIdMismatchError(
 					file,
 					batchItems.length,
@@ -676,6 +689,52 @@ export class TranslationLlmClient {
 			`${TranslationLlmClient.name}.${this.translateSegmentBatchCompletingAllIds.name}`,
 			{ model: this.model, segmentCount: batchItems.length },
 		);
+	}
+
+	/**
+	 * Removes translations that look cut at a straight double quote so the partial follow-up
+	 * requests them again.
+	 *
+	 * Each segment is requested again at most once. When the retry still looks cut, the
+	 * translation is kept and a warning is logged, so one stubborn segment cannot fail the batch.
+	 *
+	 * @param file Logical document being translated
+	 * @param pendingItems Segment batch items sent in the current round
+	 * @param translations Translated text keyed by real segment id; cut entries are deleted
+	 * @param quoteCutRetriedIds Segment ids already requested again for this reason; updated in place
+	 *
+	 * @returns Segment ids removed for a retry in this round
+	 */
+	private dropSegmentsCutAtStraightQuote(
+		file: TranslationFile,
+		pendingItems: readonly SegmentBatchRequestItem[],
+		translations: Map<string, string>,
+		quoteCutRetriedIds: Set<string>,
+	) {
+		const suspectedIds = findSegmentIdsCutAtStraightQuote(pendingItems, translations);
+		const retryIds = suspectedIds.filter((segmentId) => !quoteCutRetriedIds.has(segmentId));
+		const keptIds = suspectedIds.filter((segmentId) => quoteCutRetriedIds.has(segmentId));
+
+		for (const segmentId of retryIds) {
+			translations.delete(segmentId);
+			quoteCutRetriedIds.add(segmentId);
+		}
+
+		if (retryIds.length > 0) {
+			file.logger.warn(
+				{ model: this.model, segmentIds: retryIds },
+				"Segment translations look cut at a straight double quote; requesting them again",
+			);
+		}
+
+		if (keptIds.length > 0) {
+			file.logger.warn(
+				{ model: this.model, segmentIds: keptIds },
+				"Segment translations still look cut at a straight double quote after a retry; keeping them",
+			);
+		}
+
+		return retryIds;
 	}
 
 	/**
