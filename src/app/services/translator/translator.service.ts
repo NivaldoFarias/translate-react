@@ -772,6 +772,10 @@ export class TranslatorService {
 	/**
 	 * Translates body prose segments in token-budgeted batches and reinserts by source offsets.
 	 *
+	 * All batches are dispatched together: the LLM client queue enforces `MAX_LLM_CONCURRENCY` and
+	 * `LLM_MAX_REQUESTS_PER_MINUTE`. Every batch settles before the first rejection (in batch
+	 * order) is rethrown, so no rejection goes unhandled and usage from finished calls is recorded.
+	 *
 	 * @param file Work file whose `content` is the markdown body
 	 * @param translatableSegments Translate- and policy-kind segments to send to the LLM
 	 * @param extraction Full body extraction including policy segments for reinsert ordering
@@ -803,11 +807,16 @@ export class TranslatorService {
 			[...translatableSegments, ...groups].map((segment) => [segment.id, segment]),
 		);
 
-		for (const batch of batches) {
-			Object.assign(
-				translations,
-				await this.translateSegmentBatchItems(file, batch, segmentById, fileContext),
-			);
+		const settledBatches = await Promise.allSettled(
+			batches.map((batch) =>
+				this.translateSegmentBatchItems(file, batch, segmentById, fileContext),
+			),
+		);
+
+		for (const settled of settledBatches) {
+			if (settled.status === "rejected") throw settled.reason;
+
+			Object.assign(translations, settled.value);
 		}
 
 		return reinsertSegments(file.content, translations, [...extraction.segments, ...groups]);
