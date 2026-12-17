@@ -4,6 +4,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [S
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-17
+
 ### Changed
 
 - A run that hits an LLM account limit (no credit, a spent key limit, the daily free-model quota or an invalid API key) now stops after that file and names the cause in the step summary, instead of failing up to 4 more files before the circuit breaker stopped it with "consecutive failures exceeded threshold".
@@ -494,6 +496,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [S
 
 - README `MAX_RETRY_ATTEMPTS` default matches runtime (`3`).
 
+[0.5.0]: https://github.com/NivaldoFarias/translate-react/releases/tag/v0.5.0
 [0.4.0]: https://github.com/NivaldoFarias/translate-react/releases/tag/v0.4.0
 [0.3.2]: https://github.com/NivaldoFarias/translate-react/releases/tag/v0.3.2
 [0.3.1]: https://github.com/NivaldoFarias/translate-react/releases/tag/v0.3.1
