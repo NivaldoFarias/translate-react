@@ -17,6 +17,7 @@ import {
 	preserveSegmentBoundaryWhitespace,
 	repairMdxSpacing,
 	repairSharedDirectiveEchoArtifacts,
+	restoreFenceCommentMarkers,
 	rewriteMdnLinksToLocale,
 	sanitizeSegmentTranslation,
 	stripEchoedHeadingMarkers,
@@ -126,11 +127,51 @@ describe("sanitizeSegmentTranslation", () => {
 		expect(cleaned).toBe("Como migrar");
 	});
 
+	test("restores a dropped line comment marker for fence comment segments", () => {
+		const file = createSnippetFile("x");
+		const cleaned = sanitizeSegmentTranslation(
+			"Diferente do local state, isso sobrevive aos vídeos sendo filtrados.",
+			"// Unlike local state, this survives videos being filtered.",
+			"root/code[12]/comment[87]",
+			file,
+		);
+
+		expect(cleaned).toBe("// Diferente do local state, isso sobrevive aos vídeos sendo filtrados.");
+	});
+
 	test("preserves spacing for non-heading segments", () => {
 		const file = createSnippetFile("por ");
 		const cleaned = sanitizeSegmentTranslation("por", "por ", "root/paragraph[1]/text[0]", file);
 
 		expect(cleaned).toBe("por ");
+	});
+});
+
+describe("restoreFenceCommentMarkers", () => {
+	test.each([
+		[
+			"a line comment that lost its marker",
+			"Diferente do local state, isso sobrevive.",
+			"// Unlike local state, this survives videos being filtered.",
+			"// Diferente do local state, isso sobrevive.",
+		],
+		[
+			"a line comment split onto two lines",
+			"Um truque.\n  Sem backend.",
+			"// A hack since we don't actually have a backend.",
+			"// Um truque.\n  // Sem backend.",
+		],
+		["a block comment that lost both markers", "Um truque", "/* A hack */", "/* Um truque */"],
+		[
+			"a block comment that lost its closing marker",
+			"/* Um truque",
+			"/* A hack */",
+			"/* Um truque */",
+		],
+		["a line comment that kept its marker", "// Um truque.", "// A hack.", "// Um truque."],
+		["a source that is not a comment", "Um truque", "A hack", "Um truque"],
+	])("handles %s", (_name, translated, sourceText, expected) => {
+		expect(restoreFenceCommentMarkers(translated, sourceText)).toBe(expected);
 	});
 });
 
