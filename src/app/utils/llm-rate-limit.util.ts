@@ -127,3 +127,30 @@ export function getRateLimitResetWaitMs(error: unknown, nowMs = Date.now()) {
 
 	return Math.min(wait, MAX_RATE_LIMIT_RESET_WAIT_MS);
 }
+
+/**
+ * Returns whether an LLM error means no later file in the run can succeed.
+ *
+ * Covers account-level failures that hold for every request with the same key: exhausted credit or
+ * key limit ({@link isLlmCreditExhaustedError}), OpenRouter's daily free-model quota
+ * ({@link isOpenRouterDailyFreeModelQuotaError}) and a rejected API key (401). Transient provider
+ * failures are not matched: retries and the consecutive-failure circuit breaker handle those.
+ *
+ * @param error Caught rejection from translating a file
+ *
+ * @returns `true` when the run should stop instead of moving on to the next file
+ *
+ * @example
+ * ```typescript
+ * if (result.error && isRunFatalLlmError(result.error)) throw result.error;
+ * ```
+ */
+export function isRunFatalLlmError(error: unknown): boolean {
+	if (error instanceof AbortError) return isRunFatalLlmError(error.originalError);
+
+	return (
+		isLlmCreditExhaustedError(error) ||
+		isOpenRouterDailyFreeModelQuotaError(error) ||
+		(error instanceof APIError && error.status === StatusCodes.UNAUTHORIZED)
+	);
+}
