@@ -35,6 +35,17 @@ Agent configuration (`AGENTS.md`, `.claude/`, `docs/agents/`) is out of scope.
 
 2. Read every touched doc, comment and copy section in full for checks 2–5, which the script can't catch.
 3. Fix unambiguous wording and stale references in place. If fixing copy reveals a behaviour bug, stop and flag it rather than rewording the copy to match broken behaviour.
-4. Report what was swept, what was fixed, and what needs the user's judgment.
+4. Write a five-line `Merge risk` block for the PR body. It informs the reviewer and is not a gate or a score:
+
+```
+Merge risk:
+- Alignment: which part of the issue this diff delivers, and what it leaves out.
+- Blast radius: the code paths and runs whose behaviour changes.
+- Verified: tests run, smoke drafts read, and what was not checked.
+- Rollback: cost to revert (clean revert, config or data to undo, re-runs).
+- Visibility: a broken run fails loudly, or ships a bad draft quietly.
+```
+
+5. Report what was swept, what was fixed, what needs the user's judgment, and the merge-risk block.
 
 Change only what a check flags, and only in files inside the branch diff.

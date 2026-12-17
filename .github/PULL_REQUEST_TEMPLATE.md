@@ -8,6 +8,16 @@
 
 -
 
+## Merge risk (optional)
+
+<!-- One line each, plain language. Written by pre-pr-sweep. Not a gate. -->
+
+- Alignment:
+- Blast radius:
+- Verified:
+- Rollback:
+- Visibility:
+
 ## Checklist
 
 - [ ] `bun run lint` and `bun run format` pass
