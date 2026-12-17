@@ -181,6 +181,91 @@ describe("RunnerService", () => {
 		});
 	});
 
+	describe("aborted run", () => {
+		const abortError = new Error("Circuit breaker opened");
+
+		/** Runner whose batch processing records one file, then throws like a run-fatal failure */
+		class AbortingRunner extends RunnerService {
+			public readonly postedFilenames: string[][] = [];
+			public postError: Error | null = null;
+
+			protected override async processInBatches(): Promise<void> {
+				this.metadata.results.set("src/content/learn/index.md", {
+					branch: null,
+					filename: "src/content/learn/index.md",
+					translation: "# Conteudo",
+					reviewerNotices: [],
+					pullRequest: null,
+					pullRequestProgress: null,
+					error: null,
+				});
+
+				await Promise.resolve();
+				throw abortError;
+			}
+
+			protected override async updateIssueWithResults(): Promise<void> {
+				this.postedFilenames.push(this.state.processedResults.map((result) => result.filename));
+
+				await Promise.resolve();
+				if (this.postError) throw this.postError;
+			}
+		}
+
+		function createAbortingRunner() {
+			return new AbortingRunner(
+				{
+					github: createGitHubWithQueue(),
+					translator: createMockTranslatorService(),
+					languageCache: createMockLanguageCacheService(),
+					locale: localeService,
+					languageDetector: createMockLanguageDetectorService(),
+				} as unknown as RunnerServiceDependencies,
+				{ batchSize: 1 },
+			);
+		}
+
+		test("posts the progress comment for files processed before the abort", async () => {
+			const runner = createAbortingRunner();
+
+			const thrown = await runner.run().catch((error: unknown) => error);
+
+			expect(thrown).toBe(abortError);
+
+			expect(runner.postedFilenames).toEqual([["src/content/learn/index.md"]]);
+		});
+
+		test("rethrows the original error when posting the comment fails", async () => {
+			const runner = createAbortingRunner();
+			runner.postError = new Error("GitHub 500");
+
+			const thrown = await runner.run().catch((error: unknown) => error);
+
+			expect(thrown).toBe(abortError);
+		});
+
+		test("posts nothing when the run fails before any file is processed", async () => {
+			const translator = createMockTranslatorService();
+			translator.testConnectivity.mockRejectedValue(new Error("LLM unreachable"));
+			const failing = new AbortingRunner(
+				{
+					github: createMockGitHubService(),
+					translator,
+					languageCache: createMockLanguageCacheService(),
+					locale: localeService,
+					languageDetector: createMockLanguageDetectorService(),
+				} as unknown as RunnerServiceDependencies,
+				{ batchSize: 1 },
+			);
+
+			const thrown = await failing.run().catch((error: unknown) => error);
+
+			expect(thrown).toEqual(new Error("LLM unreachable"));
+
+			expect(failing.postedFilenames).toEqual([]);
+		});
+	});
+
 	describe("buildRunReport", () => {
 		test("reports files processed before the run stopped", async () => {
 			const runner = createTestRunnerService({
