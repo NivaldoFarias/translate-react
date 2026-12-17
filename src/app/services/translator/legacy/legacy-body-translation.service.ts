@@ -1,18 +1,17 @@
 import OpenAI from "openai";
 
+import type { BodyTranslationResult } from "../body-translation.types";
 import type { ChunksManager } from "../chunking";
+import type { LlmUsageMeter } from "../llm-usage-meter";
 import type { TranslationLlmClient } from "../llm/translation-llm.client";
-import type { TranslationLlmUsageSnapshot } from "../llm/translation-llm.usage";
 import type {
 	ChunkTranslationProgress,
 	TranslationSystemPromptKind,
 } from "../llm/translation-system-prompt.types";
 import type { TranslationFile } from "../translation-file";
-import type { TranslationFileContext } from "../translation-file-context";
 
 import { isCompletionLengthTruncationError } from "@/shared/errors/";
 
-import { mergeTranslationLlmUsage } from "../llm/translation-llm.usage";
 import { stripSpuriousOuterMarkdownFencesWhenSourceHadNoFences } from "../markdown/artifacts";
 import { validateAndReassembleChunks } from "../postprocess/chunk-reassembly";
 
@@ -54,30 +53,30 @@ export class LegacyBodyTranslationService {
 	 * Used when segment extraction is unsafe or segment batch translation fails.
 	 *
 	 * @param file Work file whose `content` is the body sent to the LLM
-	 * @param fileContext Per-call translation state for the active file
+	 * @param usageMeter Accumulator for LLM usage across the active file
 	 *
-	 * @returns Translated markdown body before frontmatter merge
+	 * @returns Translated body and the legacy path taken
 	 */
 	public async translateMarkdownBodyLegacy(
 		file: TranslationFile,
-		fileContext: TranslationFileContext,
-	): Promise<string> {
+		usageMeter: LlmUsageMeter,
+	): Promise<BodyTranslationResult> {
 		const contentNeedsChunking = this.chunksManager.needsChunking(file);
 		if (contentNeedsChunking) {
-			return this.translateWithChunking(file, fileContext);
+			return this.translateWithChunking(file, usageMeter);
 		}
 
-		fileContext.translationPath = "legacy-full-body";
-
 		try {
-			return await this.callLanguageModel(
+			const text = await this.callLanguageModel(
 				file,
 				undefined,
 				undefined,
 				"markdownDocument",
 				undefined,
-				fileContext,
+				usageMeter,
 			);
+
+			return { text, path: "legacy-full-body" };
 		} catch (error) {
 			if (!isCompletionLengthTruncationError(error)) {
 				throw error;
@@ -87,7 +86,7 @@ export class LegacyBodyTranslationService {
 				{ path: file.path, contentLength: file.content.length },
 				"Completion token limit reached; translating in chunks",
 			);
-			return this.translateWithChunking(file, fileContext);
+			return this.translateWithChunking(file, usageMeter);
 		}
 	}
 
@@ -97,17 +96,16 @@ export class LegacyBodyTranslationService {
 	 * Legacy fallback used when {@link translateMarkdownBodyLegacy} needs token-budget chunking.
 	 *
 	 * @param file Work file whose `content` is the markdown body
-	 * @param fileContext Per-call translation state for the active file
+	 * @param usageMeter Accumulator for LLM usage across the active file
 	 *
-	 * @returns Translated body reassembled from all chunks
+	 * @returns Translated body reassembled from all chunks, with the `legacy-chunked` path
 	 *
 	 * @see {@link ChunksManager.chunkContent} for chunking strategy details
 	 */
 	private async translateWithChunking(
 		file: TranslationFile,
-		fileContext: TranslationFileContext,
-	): Promise<string> {
-		fileContext.translationPath = "legacy-chunked";
+		usageMeter: LlmUsageMeter,
+	): Promise<BodyTranslationResult> {
 		file.logger.debug({ contentLength: file.content.length }, "Starting chunked translation");
 
 		const { chunks, separators } = await this.chunksManager.chunkContent(file.content);
@@ -122,7 +120,7 @@ export class LegacyBodyTranslationService {
 		);
 
 		const translatedChunks = await Promise.all(
-			chunks.map((chunk, index) => this.translateChunk(file, chunk, index, chunks, fileContext)),
+			chunks.map((chunk, index) => this.translateChunk(file, chunk, index, chunks, usageMeter)),
 		);
 
 		file.logger.debug(
@@ -130,11 +128,13 @@ export class LegacyBodyTranslationService {
 			"All chunks translated, reassembling",
 		);
 
-		return validateAndReassembleChunks(file, {
+		const text = validateAndReassembleChunks(file, {
 			original: chunks,
 			translated: translatedChunks,
 			separators,
 		});
+
+		return { text, path: "legacy-chunked" };
 	}
 
 	/**
@@ -147,7 +147,7 @@ export class LegacyBodyTranslationService {
 	 * @param chunk Content to translate
 	 * @param index Index of the chunk
 	 * @param chunks Array of all chunks
-	 * @param fileContext Per-call translation state for the active file
+	 * @param usageMeter Accumulator for LLM usage across the active file
 	 * @param tokenBudget Maximum tokens per sub-chunk (used during recursive re-chunking)
 	 *
 	 * @returns Promise resolving to the translated chunk
@@ -157,7 +157,7 @@ export class LegacyBodyTranslationService {
 		chunk: string,
 		index: number,
 		chunks: string[],
-		fileContext: TranslationFileContext,
+		usageMeter: LlmUsageMeter,
 		tokenBudget?: number,
 	): Promise<string> {
 		const startTime = Date.now();
@@ -184,7 +184,7 @@ export class LegacyBodyTranslationService {
 				chunkProgress,
 				"markdownDocument",
 				undefined,
-				fileContext,
+				usageMeter,
 			);
 
 			const strippedChunk = stripSpuriousOuterMarkdownFencesWhenSourceHadNoFences(
@@ -210,7 +210,7 @@ export class LegacyBodyTranslationService {
 				throw error;
 			}
 
-			return this.handleChunkTruncation(file, chunk, index, chunks, fileContext, tokenBudget);
+			return this.handleChunkTruncation(file, chunk, index, chunks, usageMeter, tokenBudget);
 		}
 	}
 
@@ -221,7 +221,7 @@ export class LegacyBodyTranslationService {
 	 * @param chunk The chunk that was truncated
 	 * @param index Index of the chunk in the parent array
 	 * @param chunks Parent chunk array
-	 * @param fileContext Per-call translation state for the active file
+	 * @param usageMeter Accumulator for LLM usage across the active file
 	 * @param currentBudget Current token budget (if already in a re-chunk pass)
 	 *
 	 * @returns Translated content assembled from sub-chunks
@@ -231,7 +231,7 @@ export class LegacyBodyTranslationService {
 		chunk: string,
 		index: number,
 		chunks: string[],
-		fileContext: TranslationFileContext,
+		usageMeter: LlmUsageMeter,
 		currentBudget?: number,
 	): Promise<string> {
 		const baseBudget = currentBudget ?? this.chunksManager.getMarkdownChunkSplitterTokenBudget();
@@ -270,7 +270,7 @@ export class LegacyBodyTranslationService {
 
 		const translatedSubChunks = await Promise.all(
 			subChunks.map((subChunk, subIndex) =>
-				this.translateChunk(file, subChunk, subIndex, subChunks, fileContext, reducedBudget),
+				this.translateChunk(file, subChunk, subIndex, subChunks, usageMeter, reducedBudget),
 			),
 		);
 
@@ -289,7 +289,7 @@ export class LegacyBodyTranslationService {
 	 * @param chunkProgress Slice index when translating a chunked document
 	 * @param systemPromptKind Markdown body vs frontmatter batch prompt
 	 * @param responseFormat Optional structured output format for the completion
-	 * @param fileContext Per-call translation state for the active file
+	 * @param usageMeter Accumulator for LLM usage across the active file
 	 *
 	 * @returns LLM completion text from the shared client
 	 *
@@ -302,7 +302,7 @@ export class LegacyBodyTranslationService {
 		systemPromptKind: TranslationSystemPromptKind,
 		responseFormat:
 			OpenAI.Chat.Completions.ChatCompletionCreateParamsNonStreaming["response_format"] | undefined,
-		fileContext: TranslationFileContext,
+		usageMeter: LlmUsageMeter,
 	): Promise<string> {
 		const result = await this.llmClient.callLanguageModel(
 			file,
@@ -311,20 +311,7 @@ export class LegacyBodyTranslationService {
 			systemPromptKind,
 			responseFormat,
 		);
-		this.recordLlmUsage(fileContext, result.usage);
+		usageMeter.record(result.usage);
 		return result.content;
-	}
-
-	/**
-	 * Adds one completion's usage into the per-file accumulator for legacy translation.
-	 *
-	 * @param fileContext Per-call translation state for the active file
-	 * @param usage Token and cost snapshot from an LLM call, if reported
-	 */
-	private recordLlmUsage(
-		fileContext: TranslationFileContext,
-		usage: TranslationLlmUsageSnapshot | null,
-	): void {
-		fileContext.llmUsage = mergeTranslationLlmUsage(fileContext.llmUsage, usage);
 	}
 }
