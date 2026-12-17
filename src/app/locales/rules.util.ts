@@ -19,6 +19,7 @@ export const segmentBatchContextSection: LocalePromptRuleSection = {
 		"Each `source` string is an isolated prose fragment from a larger markdown document",
 		"Link URLs and fenced code bodies are frozen outside this batch and reassembled after translation; when `source` is link label text, translate only the label words",
 		"MDN locale URL rewrites are applied mechanically after reassembly, so full `https://developer.mozilla.org/...` URLs are not present in segment batches",
+		'Each `translated` value is a JSON string: write every straight double quote inside it as \\" (or use the locale\'s own quotation marks), and never end the string before the whole `source` is translated. An unescaped " ends the string and drops the rest of the sentence',
 	],
 };
 
