@@ -6,7 +6,7 @@ import type { TranslationLlmClient } from "@/app/services/translator/llm/transla
 
 import { LegacyBodyTranslationService } from "@/app/services/translator/legacy/legacy-body-translation.service";
 import { createTranslationFileContext } from "@/app/services/translator/translation-file-context";
-import { ApplicationError, ErrorCode } from "@/shared/errors/";
+import { ApplicationError, ErrorCode, LLM_OUTPUT_FAILURES } from "@/shared/errors/";
 
 import { createTranslationFileFixture } from "@tests/fixtures";
 
@@ -16,6 +16,7 @@ function createTruncationError() {
 			"Language model response ended at max completion tokens (truncated output)",
 			ErrorCode.TranslationFailed,
 			"TranslationLlmClient.callLanguageModel",
+			{ llmOutputFailure: LLM_OUTPUT_FAILURES.truncated },
 		),
 	);
 }
@@ -88,7 +89,7 @@ describe("LegacyBodyTranslationService", () => {
 		});
 		const fileContext = createTranslationFileContext();
 
-		const result = await service.translateMarkdownBodyLegacy(file, undefined, fileContext);
+		const result = await service.translateMarkdownBodyLegacy(file, fileContext);
 
 		expect(result).toBe("part-apart-b");
 		expect(chunkContent).toHaveBeenCalledWith("large-chunk", expect.any(Number));
@@ -108,7 +109,7 @@ describe("LegacyBodyTranslationService", () => {
 		});
 		const fileContext = createTranslationFileContext();
 
-		const result = await service.translateMarkdownBodyLegacy(file, undefined, fileContext);
+		const result = await service.translateMarkdownBodyLegacy(file, fileContext);
 
 		expect(result).toBe("chunk-one");
 		expect(needsChunking).toHaveBeenCalled();

@@ -8,6 +8,7 @@ import {
 	getRateLimitResetWaitMs,
 	isLlmCreditExhaustedError,
 	isOpenRouterDailyFreeModelQuotaError,
+	isRunFatalLlmError,
 } from "@/app/utils/llm-rate-limit.util";
 
 describe("getRateLimitResetWaitMs", () => {
@@ -145,5 +146,43 @@ describe("isLlmCreditExhaustedError", () => {
 
 	test("returns false for non-API errors", () => {
 		expect(isLlmCreditExhaustedError(new Error(keyLimitMessage))).toBe(false);
+	});
+});
+
+describe("isRunFatalLlmError", () => {
+	test.each([
+		["empty account balance", StatusCodes.PAYMENT_REQUIRED, "Insufficient credits"],
+		["key spending limit", StatusCodes.FORBIDDEN, "Key limit exceeded (total limit)."],
+		[
+			"daily free-model quota",
+			StatusCodes.TOO_MANY_REQUESTS,
+			"Rate limit exceeded: free-models-per-day.",
+		],
+		["rejected API key", StatusCodes.UNAUTHORIZED, "No auth credentials found"],
+	])("returns true for %s, wrapped or not", (_name, status, message) => {
+		const error = APIError.generate(status, { error: { message } }, undefined, new Headers());
+
+		expect([isRunFatalLlmError(error), isRunFatalLlmError(new AbortError(error))]).toEqual([
+			true,
+			true,
+		]);
+	});
+
+	test.each([
+		[
+			"per-minute rate limits",
+			StatusCodes.TOO_MANY_REQUESTS,
+			"Rate limit exceeded: free-models-per-min.",
+		],
+		["bad requests", StatusCodes.BAD_REQUEST, "context length exceeded"],
+		["provider errors", StatusCodes.BAD_GATEWAY, "Provider returned error"],
+	])("returns false for %s", (_name, status, message) => {
+		const error = APIError.generate(status, { error: { message } }, undefined, new Headers());
+
+		expect(isRunFatalLlmError(error)).toBe(false);
+	});
+
+	test("returns false for non-API errors", () => {
+		expect(isRunFatalLlmError(new Error("Insufficient credits"))).toBe(false);
 	});
 });

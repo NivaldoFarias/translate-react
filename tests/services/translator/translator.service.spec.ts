@@ -196,18 +196,46 @@ describe("TranslatorService", () => {
 			expect(mockChatCompletionsCreate).toHaveBeenCalledTimes(1);
 		});
 
-		test("throws ApplicationError when LLM response has no id, usage, or choices", () => {
+		test("throws ApplicationError when LLM response has no id or usage", () => {
 			mockChatCompletionsCreate.mockResolvedValue(
 				createChatCompletionFixture({
 					id: undefined,
 					created: 0,
 					model: "test",
-					choices: [],
 					usage: undefined,
 				}),
 			);
 
 			expect(translatorService.testConnectivity()).rejects.toThrow("Invalid LLM API response");
+		});
+
+		test("throws NoContent ApplicationError when every connectivity reply has no choices", () => {
+			mockChatCompletionsCreate.mockResolvedValue(
+				createChatCompletionFixture({
+					created: 0,
+					model: "test",
+					choices: [],
+				}),
+			);
+
+			expect(translatorService.testConnectivity()).rejects.toMatchObject({
+				code: ErrorCode.NoContent,
+			});
+		});
+
+		test("retries a connectivity reply that has no choices", async () => {
+			const service = createTestTranslatorService({ retryConfig: { retries: 2, minTimeout: 1 } });
+			mockChatCompletionsCreate
+				.mockResolvedValueOnce({
+					...createChatCompletionFixture(),
+					choices: undefined,
+					error: { code: 504, message: "The operation was aborted" },
+				} as unknown as ReturnType<typeof createChatCompletionFixture>)
+				.mockResolvedValueOnce(createChatCompletionFixture());
+
+			await service.testConnectivity();
+
+			expect(mockChatCompletionsCreate).toHaveBeenCalledTimes(2);
 		});
 
 		test("recovers from a transient rate limit within the retry budget", async () => {
@@ -504,7 +532,7 @@ describe("TranslatorService", () => {
 					"Title": "Título",
 					"Section": "Seção",
 					"To opt-in, wrap it.": "Para optar, envolva.",
-					'// "what" to animate.': "// o que animar.",
+					"// “what” to animate.": "// o que animar.",
 					"After": "Depois.",
 				});
 
@@ -514,7 +542,7 @@ describe("TranslatorService", () => {
 				const segmentSources = collectSegmentBatchSources().join("\n");
 
 				expect(segmentSources).toContain("To opt-in, wrap it.");
-				expect(segmentSources).toContain('// "what" to animate.');
+				expect(segmentSources).toContain("// “what” to animate.");
 				expect(segmentSources).not.toContain("animate me");
 			});
 
@@ -611,7 +639,7 @@ describe("TranslatorService", () => {
 
 				mockSegmentAwareTranslation({
 					"Title": "Título",
-					'// "what" to animate.': "// o que animar.",
+					"// “what” to animate.": "// o que animar.",
 				});
 
 				const file = createTranslationFileFixture({ content: markdown });
@@ -619,7 +647,7 @@ describe("TranslatorService", () => {
 
 				const segmentSources = collectSegmentBatchSources().join("\n");
 
-				expect(segmentSources).toContain('// "what" to animate.');
+				expect(segmentSources).toContain("// “what” to animate.");
 				expect(segmentSources).not.toContain("animate me");
 			});
 		});
@@ -1130,12 +1158,17 @@ describe("TranslatorService", () => {
 					};
 
 					if (segmentBatchAttempts === 1 && payload.items.length > 1) {
-						return Promise.reject(
-							new ApplicationError(
-								"Language model response ended at max completion tokens (truncated output)",
-								ErrorCode.TranslationFailed,
-								"TranslationLlmClient.callLanguageModelSegmentBatch",
-							),
+						return Promise.resolve(
+							createChatCompletionFixture({
+								choices: [
+									{
+										message: { content: '{"items": [', refusal: null, role: "assistant" },
+										finish_reason: "length",
+										index: 0,
+										logprobs: null,
+									},
+								],
+							}),
 						);
 					}
 
@@ -1154,8 +1187,9 @@ describe("TranslatorService", () => {
 				const file = createTranslationFileFixture({ content: body });
 				const result = await translatorService.translateContent(file);
 
-				expect(segmentBatchAttempts).toBeGreaterThan(1);
-				expect(result.content).toContain("[pt]");
+				expect(segmentBatchAttempts).toBe(3);
+				expect(result.content).toContain("Alpha sentence.[pt]");
+				expect(result.content).toContain("Gamma sentence.[pt]");
 			});
 		});
 	});
