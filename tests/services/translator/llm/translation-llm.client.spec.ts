@@ -134,6 +134,43 @@ describe("TranslationLlmClient", () => {
 			expect(mockChatCompletionsCreate).toHaveBeenCalledTimes(2);
 		});
 
+		test("throws NoContent ApplicationError when the response has no choices", () => {
+			mockChatCompletionsCreate.mockResolvedValue({
+				...createChatCompletionFixture("unused"),
+				choices: undefined,
+				error: { code: 502, message: "Upstream timed out" },
+			} as unknown as ReturnType<typeof createChatCompletionFixture>);
+
+			const file = createTranslationFileFixture({ content: "Hello world" });
+
+			expect(llmClient.callLanguageModel(file)).rejects.toMatchObject({
+				code: ErrorCode.NoContent,
+				metadata: { providerError: { code: 502, message: "Upstream timed out" } },
+			});
+		});
+
+		test("retries a response with no choices then returns translated content", async () => {
+			let attempt = 0;
+			mockChatCompletionsCreate.mockImplementation(() => {
+				attempt += 1;
+				if (attempt === 1) {
+					return Promise.resolve({
+						...createChatCompletionFixture("unused"),
+						choices: undefined,
+					} as unknown as ReturnType<typeof createChatCompletionFixture>);
+				}
+				return Promise.resolve(createChatCompletionFixture("Olá mundo"));
+			});
+
+			const file = createTranslationFileFixture({ content: "Hello world" });
+			const clientWithRetry = createTestLlmClient({ retries: 1 });
+
+			const translated = await clientWithRetry.callLanguageModel(file);
+
+			expect(translated.content).toBe("Olá mundo");
+			expect(mockChatCompletionsCreate).toHaveBeenCalledTimes(2);
+		});
+
 		test("throws ApplicationError when model returns empty content", () => {
 			mockChatCompletionsCreate.mockResolvedValue(
 				createChatCompletionFixture({

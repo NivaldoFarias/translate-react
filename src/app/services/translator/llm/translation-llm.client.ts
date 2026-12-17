@@ -155,12 +155,14 @@ export class TranslationLlmClient {
 	/**
 	 * Sends a minimal completion to check that the LLM API answers and accepts the credentials.
 	 *
-	 * Uses the same queue and retry policy as translation calls, so a transient rate limit at startup
-	 * does not fail the run.
+	 * Uses the same queue and retry policy as translation calls, so a transient rate limit or a reply
+	 * with no choices (such as an OpenRouter 504 timeout) at startup does not fail the run.
 	 *
 	 * @param logger Logger for retry messages
 	 *
-	 * @returns Raw completion for the caller to validate
+	 * @returns Completion with at least one choice, for the caller to validate
+	 *
+	 * @throws {ApplicationError} With {@link ErrorCode.NoContent} when every attempt returns no choices
 	 */
 	public pingLanguageModel(logger: Logger) {
 		return this.executeQueuedLlmCall({
@@ -168,13 +170,47 @@ export class TranslationLlmClient {
 			contentLength: CONNECTIVITY_TEST_MESSAGE.length,
 			attemptLabel: "LLM connectivity test",
 			runAttempt: () =>
-				this.openai.chat.completions.create({
+				this.createChatCompletion({
 					model: this.model,
 					messages: [{ role: "user", content: CONNECTIVITY_TEST_MESSAGE }],
 					max_completion_tokens: CONNECTIVITY_TEST_MAX_TOKENS,
 					temperature: LLM_TEMPERATURE,
 				}),
 		});
+	}
+
+	/**
+	 * Sends one chat completion and checks that the response carries at least one choice.
+	 *
+	 * OpenRouter can answer with HTTP 200 and an `error` object instead of `choices` (for example
+	 * after an upstream timeout). Without this check, reading `completion.choices[0]` throws a
+	 * `TypeError`, which `p-retry` never retries.
+	 *
+	 * @param params Chat completion parameters
+	 *
+	 * @returns The completion, with a non-empty `choices` array
+	 *
+	 * @throws {ApplicationError} With {@link ErrorCode.NoContent} when the response has no choices,
+	 * so the caller's retry policy applies
+	 */
+	private async createChatCompletion(
+		params: OpenAI.Chat.Completions.ChatCompletionCreateParamsNonStreaming,
+	): Promise<OpenAI.Chat.Completions.ChatCompletion> {
+		const completion = await this.openai.chat.completions.create(params);
+		const choices: unknown = completion.choices;
+
+		if (!Array.isArray(choices) || choices.length === 0) {
+			const providerError: unknown = (completion as unknown as Record<string, unknown>)["error"];
+
+			throw new ApplicationError(
+				"Language model response has no choices",
+				ErrorCode.NoContent,
+				`${TranslationLlmClient.name}.createChatCompletion`,
+				{ model: this.model, completionId: completion.id, providerError },
+			);
+		}
+
+		return completion;
 	}
 
 	/**
@@ -269,7 +305,7 @@ export class TranslationLlmClient {
 					"Calling LLM API",
 				);
 
-				const completion = await this.openai.chat.completions.create(
+				const completion = await this.createChatCompletion(
 					this.getLLMCompletionParams(
 						file,
 						contentToTranslate,
@@ -376,7 +412,7 @@ export class TranslationLlmClient {
 					"Calling LLM API for batched frontmatter metadata",
 				);
 
-				const completion = await this.openai.chat.completions.create(
+				const completion = await this.createChatCompletion(
 					this.getLLMCompletionParams(
 						file,
 						userMessage,
@@ -750,7 +786,7 @@ export class TranslationLlmClient {
 	) {
 		const attemptStartTime = Date.now();
 
-		const completion = await this.openai.chat.completions.create(
+		const completion = await this.createChatCompletion(
 			this.getLLMCompletionParams(
 				file,
 				userMessage,
