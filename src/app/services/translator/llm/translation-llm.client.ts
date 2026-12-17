@@ -7,7 +7,6 @@ import type OpenAI from "openai";
 import type { ChatCompletion } from "openai/resources";
 import type { Logger } from "pino";
 
-import type { TranslationAttemptContext } from "@/app/services/translator/pipeline/translation-attempt.context";
 import type { TranslationFile } from "@/app/services/translator/translation-file";
 import type { FrontmatterBatchFieldKey } from "@/app/services/translator/translator-frontmatter-batch.schema";
 import type { SegmentBatchRequestItem } from "@/app/services/translator/translator-segment-batch.schema";
@@ -34,7 +33,6 @@ import {
 } from "@/app/utils/";
 import { ApplicationError, ErrorCode, isSegmentBatchSplittableError } from "@/shared/errors/";
 
-import { emptyTranslationAttemptContext } from "../pipeline/translation-attempt.context";
 import {
 	CONNECTIVITY_TEST_MAX_TOKENS,
 	CONNECTIVITY_TEST_MESSAGE,
@@ -187,7 +185,6 @@ export class TranslationLlmClient {
 	 * @param chunkProgress Optional slice position when translating a chunked body
 	 * @param systemPromptKind Which system prompt to build
 	 * @param responseFormat Optional structured output format
-	 * @param attemptContext Reserved per-attempt metadata for the system prompt (currently empty)
 	 *
 	 * @returns Chat completion parameters object
 	 */
@@ -197,7 +194,6 @@ export class TranslationLlmClient {
 		chunkProgress?: ChunkTranslationProgress,
 		systemPromptKind: TranslationSystemPromptKind = "markdownDocument",
 		responseFormat?: OpenAI.Chat.Completions.ChatCompletionCreateParamsNonStreaming["response_format"],
-		attemptContext: TranslationAttemptContext = emptyTranslationAttemptContext(),
 	): OpenAI.Chat.Completions.ChatCompletionCreateParamsNonStreaming {
 		const params: OpenAI.Chat.Completions.ChatCompletionCreateParamsNonStreaming = {
 			model: this.model,
@@ -211,7 +207,6 @@ export class TranslationLlmClient {
 							file,
 							userMessageContent,
 							chunkProgress,
-							attemptContext,
 							translationGuidelines: this.getTranslationGuidelines(),
 						},
 						systemPromptKind,
@@ -239,7 +234,6 @@ export class TranslationLlmClient {
 	 * @param chunkProgress When set, notes this body is slice `index` of `total`
 	 * @param systemPromptKind Which system prompt to use
 	 * @param responseFormat Optional structured output format
-	 * @param attemptContext Reserved per-attempt metadata for the system prompt (currently empty)
 	 *
 	 * @returns Resolves to the translated content
 	 *
@@ -251,7 +245,6 @@ export class TranslationLlmClient {
 		chunkProgress?: ChunkTranslationProgress,
 		systemPromptKind: TranslationSystemPromptKind = "markdownDocument",
 		responseFormat?: OpenAI.Chat.Completions.ChatCompletionCreateParamsNonStreaming["response_format"],
-		attemptContext: TranslationAttemptContext = emptyTranslationAttemptContext(),
 	) {
 		file.documentSourceLanguage ??= await this.resolveDocumentSourceLanguage(file.content);
 
@@ -283,7 +276,6 @@ export class TranslationLlmClient {
 						chunkProgress,
 						systemPromptKind,
 						responseFormat,
-						attemptContext,
 					),
 				);
 
@@ -500,7 +492,6 @@ export class TranslationLlmClient {
 	 *
 	 * @param file Logical document being translated
 	 * @param batchItems Segment ids and source strings to translate
-	 * @param attemptContext Reserved per-attempt metadata for the system prompt (currently empty)
 	 *
 	 * @returns Parsed envelope matching {@link segmentBatchTranslationEnvelopeSchema}
 	 *
@@ -510,13 +501,12 @@ export class TranslationLlmClient {
 	 * ```typescript
 	 * const { envelope, usage } = await client.callLanguageModelSegmentBatch(file, [
 	 *   { segmentId: "root/paragraph#0", source: "Hello world" },
-	 * ], attemptContext);
+	 * ]);
 	 * ```
 	 */
 	public async callLanguageModelSegmentBatch(
 		file: TranslationFile,
 		batchItems: readonly SegmentBatchRequestItem[],
-		attemptContext: TranslationAttemptContext = emptyTranslationAttemptContext(),
 	) {
 		file.documentSourceLanguage ??= await this.resolveDocumentSourceLanguage(file.content);
 
@@ -529,12 +519,7 @@ export class TranslationLlmClient {
 			contentLength: contentLengthForLog,
 			attemptLabel: "LLM segment batch",
 			runAttempt: () =>
-				this.translateSegmentBatchCompletingAllIds(
-					file,
-					batchItems,
-					attemptContext,
-					contentLengthForLog,
-				),
+				this.translateSegmentBatchCompletingAllIds(file, batchItems, contentLengthForLog),
 			handleAttemptError: (error) => {
 				this.abortRetryWhenSegmentBatchSplittable(error);
 			},
@@ -546,7 +531,6 @@ export class TranslationLlmClient {
 	 *
 	 * @param file Logical document being translated
 	 * @param batchItems Full segment batch request items for this logical call
-	 * @param attemptContext Reserved per-attempt metadata for the system prompt (currently empty)
 	 * @param contentLengthForLog Serialized request length for logging
 	 *
 	 * @returns Parsed envelope with every requested segment id and merged usage
@@ -554,7 +538,6 @@ export class TranslationLlmClient {
 	private async translateSegmentBatchCompletingAllIds(
 		file: TranslationFile,
 		batchItems: readonly SegmentBatchRequestItem[],
-		attemptContext: TranslationAttemptContext,
 		contentLengthForLog: number,
 	) {
 		const translations = new Map<string, string>();
@@ -595,7 +578,6 @@ export class TranslationLlmClient {
 				file,
 				pendingItems,
 				pendingUserMessage,
-				attemptContext,
 				contentLengthForLog,
 				partialFollowUpRound,
 			);
@@ -754,7 +736,6 @@ export class TranslationLlmClient {
 	 * @param file Logical document being translated
 	 * @param batchItems Segment batch items for this provider call
 	 * @param userMessage Serialized request envelope
-	 * @param attemptContext Reserved per-attempt metadata for the system prompt (currently empty)
 	 * @param contentLengthForLog Original full-batch content length for error metadata
 	 * @param partialFollowUpRound Zero-based count of prior partial batch follow-up rounds
 	 *
@@ -764,7 +745,6 @@ export class TranslationLlmClient {
 		file: TranslationFile,
 		batchItems: readonly SegmentBatchRequestItem[],
 		userMessage: string,
-		attemptContext: TranslationAttemptContext,
 		contentLengthForLog: number,
 		partialFollowUpRound = 0,
 	) {
@@ -777,7 +757,6 @@ export class TranslationLlmClient {
 				undefined,
 				"segmentBatch",
 				SEGMENT_BATCH_RESPONSE_FORMAT,
-				attemptContext,
 			),
 		);
 

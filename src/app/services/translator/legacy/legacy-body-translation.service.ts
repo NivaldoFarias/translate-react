@@ -7,7 +7,6 @@ import type {
 	ChunkTranslationProgress,
 	TranslationSystemPromptKind,
 } from "../llm/translation-system-prompt.types";
-import type { TranslationAttemptContext } from "../pipeline/translation-attempt.context";
 import type { TranslationFile } from "../translation-file";
 import type { TranslationFileContext } from "../translation-file-context";
 
@@ -15,7 +14,6 @@ import { isCompletionLengthTruncationError } from "@/shared/errors/";
 
 import { mergeTranslationLlmUsage } from "../llm/translation-llm.usage";
 import { stripSpuriousOuterMarkdownFencesWhenSourceHadNoFences } from "../markdown/artifacts";
-import { emptyTranslationAttemptContext } from "../pipeline/translation-attempt.context";
 import { validateAndReassembleChunks } from "../postprocess/chunk-reassembly";
 
 /** Dependency injection interface for {@link LegacyBodyTranslationService} */
@@ -56,19 +54,17 @@ export class LegacyBodyTranslationService {
 	 * Used when segment extraction is unsafe or segment batch translation fails.
 	 *
 	 * @param file Work file whose `content` is the body sent to the LLM
-	 * @param attemptContext Reserved per-attempt metadata for the system prompt (currently empty)
 	 * @param fileContext Per-call translation state for the active file
 	 *
 	 * @returns Translated markdown body before frontmatter merge
 	 */
 	public async translateMarkdownBodyLegacy(
 		file: TranslationFile,
-		attemptContext: TranslationAttemptContext = emptyTranslationAttemptContext(),
 		fileContext: TranslationFileContext,
 	): Promise<string> {
 		const contentNeedsChunking = this.chunksManager.needsChunking(file);
 		if (contentNeedsChunking) {
-			return this.translateWithChunking(file, attemptContext, fileContext);
+			return this.translateWithChunking(file, fileContext);
 		}
 
 		fileContext.translationPath = "legacy-full-body";
@@ -80,7 +76,6 @@ export class LegacyBodyTranslationService {
 				undefined,
 				"markdownDocument",
 				undefined,
-				attemptContext,
 				fileContext,
 			);
 		} catch (error) {
@@ -92,7 +87,7 @@ export class LegacyBodyTranslationService {
 				{ path: file.path, contentLength: file.content.length },
 				"Completion token limit reached; translating in chunks",
 			);
-			return this.translateWithChunking(file, attemptContext, fileContext);
+			return this.translateWithChunking(file, fileContext);
 		}
 	}
 
@@ -102,7 +97,6 @@ export class LegacyBodyTranslationService {
 	 * Legacy fallback used when {@link translateMarkdownBodyLegacy} needs token-budget chunking.
 	 *
 	 * @param file Work file whose `content` is the markdown body
-	 * @param attemptContext Reserved per-attempt metadata for the system prompt (currently empty)
 	 * @param fileContext Per-call translation state for the active file
 	 *
 	 * @returns Translated body reassembled from all chunks
@@ -111,7 +105,6 @@ export class LegacyBodyTranslationService {
 	 */
 	private async translateWithChunking(
 		file: TranslationFile,
-		attemptContext: TranslationAttemptContext = emptyTranslationAttemptContext(),
 		fileContext: TranslationFileContext,
 	): Promise<string> {
 		fileContext.translationPath = "legacy-chunked";
@@ -129,9 +122,7 @@ export class LegacyBodyTranslationService {
 		);
 
 		const translatedChunks = await Promise.all(
-			chunks.map((chunk, index) =>
-				this.translateChunk(file, chunk, index, chunks, attemptContext, fileContext),
-			),
+			chunks.map((chunk, index) => this.translateChunk(file, chunk, index, chunks, fileContext)),
 		);
 
 		file.logger.debug(
@@ -156,7 +147,6 @@ export class LegacyBodyTranslationService {
 	 * @param chunk Content to translate
 	 * @param index Index of the chunk
 	 * @param chunks Array of all chunks
-	 * @param attemptContext Reserved per-attempt metadata for the system prompt (currently empty)
 	 * @param fileContext Per-call translation state for the active file
 	 * @param tokenBudget Maximum tokens per sub-chunk (used during recursive re-chunking)
 	 *
@@ -167,7 +157,6 @@ export class LegacyBodyTranslationService {
 		chunk: string,
 		index: number,
 		chunks: string[],
-		attemptContext: TranslationAttemptContext = emptyTranslationAttemptContext(),
 		fileContext: TranslationFileContext,
 		tokenBudget?: number,
 	): Promise<string> {
@@ -195,7 +184,6 @@ export class LegacyBodyTranslationService {
 				chunkProgress,
 				"markdownDocument",
 				undefined,
-				attemptContext,
 				fileContext,
 			);
 
@@ -222,15 +210,7 @@ export class LegacyBodyTranslationService {
 				throw error;
 			}
 
-			return this.handleChunkTruncation(
-				file,
-				chunk,
-				index,
-				chunks,
-				attemptContext,
-				fileContext,
-				tokenBudget,
-			);
+			return this.handleChunkTruncation(file, chunk, index, chunks, fileContext, tokenBudget);
 		}
 	}
 
@@ -241,7 +221,6 @@ export class LegacyBodyTranslationService {
 	 * @param chunk The chunk that was truncated
 	 * @param index Index of the chunk in the parent array
 	 * @param chunks Parent chunk array
-	 * @param attemptContext Reserved per-attempt metadata for the system prompt (currently empty)
 	 * @param fileContext Per-call translation state for the active file
 	 * @param currentBudget Current token budget (if already in a re-chunk pass)
 	 *
@@ -252,7 +231,6 @@ export class LegacyBodyTranslationService {
 		chunk: string,
 		index: number,
 		chunks: string[],
-		attemptContext: TranslationAttemptContext,
 		fileContext: TranslationFileContext,
 		currentBudget?: number,
 	): Promise<string> {
@@ -292,15 +270,7 @@ export class LegacyBodyTranslationService {
 
 		const translatedSubChunks = await Promise.all(
 			subChunks.map((subChunk, subIndex) =>
-				this.translateChunk(
-					file,
-					subChunk,
-					subIndex,
-					subChunks,
-					attemptContext,
-					fileContext,
-					reducedBudget,
-				),
+				this.translateChunk(file, subChunk, subIndex, subChunks, fileContext, reducedBudget),
 			),
 		);
 
@@ -319,7 +289,6 @@ export class LegacyBodyTranslationService {
 	 * @param chunkProgress Slice index when translating a chunked document
 	 * @param systemPromptKind Markdown body vs frontmatter batch prompt
 	 * @param responseFormat Optional structured output format for the completion
-	 * @param attemptContext Reserved per-attempt metadata for the system prompt (currently empty)
 	 * @param fileContext Per-call translation state for the active file
 	 *
 	 * @returns LLM completion text from the shared client
@@ -333,7 +302,6 @@ export class LegacyBodyTranslationService {
 		systemPromptKind: TranslationSystemPromptKind,
 		responseFormat:
 			OpenAI.Chat.Completions.ChatCompletionCreateParamsNonStreaming["response_format"] | undefined,
-		attemptContext: TranslationAttemptContext,
 		fileContext: TranslationFileContext,
 	): Promise<string> {
 		const result = await this.llmClient.callLanguageModel(
@@ -342,7 +310,6 @@ export class LegacyBodyTranslationService {
 			chunkProgress,
 			systemPromptKind,
 			responseFormat,
-			attemptContext,
 		);
 		this.recordLlmUsage(fileContext, result.usage);
 		return result.content;
