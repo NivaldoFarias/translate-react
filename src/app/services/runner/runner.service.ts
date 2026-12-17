@@ -77,7 +77,30 @@ export class RunnerService extends BaseRunnerService {
 		} catch (error) {
 			this.logger.error(toSafeErrorLogFields(error), "Translation workflow failed");
 
+			await this.postPartialResults();
+
 			throw error;
+		}
+	}
+
+	/**
+	 * Posts the results collected so far to the progress issue after an aborted run.
+	 *
+	 * Skipped when no file was processed (connectivity or permission failures). Posting is best
+	 * effort: a failure is logged and never replaces the error that aborted the run.
+	 */
+	private async postPartialResults(): Promise<void> {
+		if (this.metadata.results.size === 0) return;
+
+		this.state.processedResults = Array.from(this.metadata.results.values());
+
+		try {
+			await this.updateIssueWithResults();
+		} catch (postError) {
+			this.logger.error(
+				{ error: postError },
+				"Failed to post partial results to the progress issue after abort",
+			);
 		}
 	}
 }
