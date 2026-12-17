@@ -46,13 +46,11 @@ import {
 
 import { extractTranslationLlmUsageFromCompletion } from "./translation-llm.usage";
 
-/** Structured-output schema for batched YAML `description` translation (OpenRouter/OpenAI JSON mode). */
 const FRONTMATTER_BATCH_RESPONSE_FORMAT = zodResponseFormat(
 	frontmatterBatchTranslationEnvelopeSchema,
 	"frontmatter_batch_translations",
 );
 
-/** Structured-output schema for batched prose segment translation (OpenRouter/OpenAI JSON mode). */
 const SEGMENT_BATCH_RESPONSE_FORMAT = zodResponseFormat(
 	segmentBatchTranslationEnvelopeSchema,
 	"segment_batch_translations",
@@ -88,7 +86,7 @@ function rejectProviderFinishReasonErrors(
 }
 
 /**
- * OpenAI transport for markdown and frontmatter translation completions.
+ * OpenAI transport for markdown, frontmatter and segment batch translation completions.
  *
  * Owns rate-limited chat completion calls, retries, and shared API error handling.
  */
