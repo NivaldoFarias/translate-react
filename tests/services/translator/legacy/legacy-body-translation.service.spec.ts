@@ -88,7 +88,7 @@ describe("LegacyBodyTranslationService", () => {
 		});
 		const fileContext = createTranslationFileContext();
 
-		const result = await service.translateMarkdownBodyLegacy(file, undefined, fileContext);
+		const result = await service.translateMarkdownBodyLegacy(file, fileContext);
 
 		expect(result).toBe("part-apart-b");
 		expect(chunkContent).toHaveBeenCalledWith("large-chunk", expect.any(Number));
@@ -108,7 +108,7 @@ describe("LegacyBodyTranslationService", () => {
 		});
 		const fileContext = createTranslationFileContext();
 
-		const result = await service.translateMarkdownBodyLegacy(file, undefined, fileContext);
+		const result = await service.translateMarkdownBodyLegacy(file, fileContext);
 
 		expect(result).toBe("chunk-one");
 		expect(needsChunking).toHaveBeenCalled();
