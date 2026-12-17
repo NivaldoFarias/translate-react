@@ -7,7 +7,7 @@ import { localeService } from "@/app/composition";
 import { OpenRouterModelLimitsService } from "@/app/services/openrouter/openrouter-model-limits.service";
 import * as segmentMarkdown from "@/app/services/translator/markdown/segments";
 import { TranslatorService } from "@/app/services/translator/translator.service";
-import { ApplicationError } from "@/shared/errors";
+import { ApplicationError, ErrorCode } from "@/shared/errors";
 
 import {
 	createChatCompletionFixture,
