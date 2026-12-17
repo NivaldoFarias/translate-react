@@ -22,6 +22,7 @@ import {
 	sanitizeSegmentTranslation,
 	stripEchoedHeadingMarkers,
 	stripEchoedUseDirectiveGuillemets,
+	stripSegmentQuoteWrap,
 } from "@/app/services/translator/postprocess/translation-output-cleanup";
 import { TranslationFile } from "@/app/services/translator/translation-file";
 
@@ -139,11 +140,65 @@ describe("sanitizeSegmentTranslation", () => {
 		expect(cleaned).toBe("// Diferente do local state, isso sobrevive aos vídeos sendo filtrados.");
 	});
 
+	test("strips a quote wrap before restoring a fence comment marker", () => {
+		const file = createSnippetFile("x");
+		const cleaned = sanitizeSegmentTranslation(
+			"«// компилятор вставил зависимости.»",
+			"// compiler inserted dependencies.",
+			"root/paragraph[40]/code[0]/comment[118]",
+			file,
+		);
+
+		expect(cleaned).toBe("// компилятор вставил зависимости.");
+	});
+
 	test("preserves spacing for non-heading segments", () => {
 		const file = createSnippetFile("por ");
 		const cleaned = sanitizeSegmentTranslation("por", "por ", "root/paragraph[1]/text[0]", file);
 
 		expect(cleaned).toBe("por ");
+	});
+});
+
+describe("stripSegmentQuoteWrap", () => {
+	test.each([
+		[
+			"a guillemet-wrapped paragraph",
+			'«`"use memo"` помечает функцию для оптимизации компилятором React.»',
+			'`"use memo"` marks a function for React Compiler optimization.',
+			'`"use memo"` помечает функцию для оптимизации компилятором React.',
+		],
+		[
+			"a wrap closed with a stray apostrophe",
+			"«Для эффектов компилятор может вставить зависимости за вас:'",
+			"For Effects, the compiler can insert the dependencies for you:",
+			"Для эффектов компилятор может вставить зависимости за вас:",
+		],
+		[
+			"curly double quotes, keeping boundary whitespace",
+			" “Um truque.” ",
+			" A hack. ",
+			" Um truque. ",
+		],
+	])("removes %s", (_name, translated, sourceText, expected) => {
+		expect(stripSegmentQuoteWrap(translated, sourceText)).toBe(expected);
+	});
+
+	test.each([
+		[
+			"a source that is itself quoted",
+			"«Сделай это, когда эти значения изменятся»",
+			'"Do this when these values change"',
+		],
+		["a source ending in a quote", "«x» и «y»", 'Use x or "y"'],
+		[
+			"inner quotes only",
+			"Напоминая, на что вы «реагируете».",
+			"Reminding you what you're reacting to.",
+		],
+		["a lone quote mark", "«", "x"],
+	])("keeps %s", (_name, translated, sourceText) => {
+		expect(stripSegmentQuoteWrap(translated, sourceText)).toBe(translated);
 	});
 });
 
