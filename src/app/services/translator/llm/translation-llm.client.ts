@@ -157,12 +157,14 @@ export class TranslationLlmClient {
 	/**
 	 * Sends a minimal completion to check that the LLM API answers and accepts the credentials.
 	 *
-	 * Uses the same queue and retry policy as translation calls, so a transient rate limit at startup
-	 * does not fail the run.
+	 * Uses the same queue and retry policy as translation calls, so a transient rate limit or a reply
+	 * with no choices (such as an OpenRouter 504 timeout) at startup does not fail the run.
 	 *
 	 * @param logger Logger for retry messages
 	 *
-	 * @returns Raw completion for the caller to validate
+	 * @returns Completion with at least one choice, for the caller to validate
+	 *
+	 * @throws {ApplicationError} With {@link ErrorCode.NoContent} when every attempt returns no choices
 	 */
 	public pingLanguageModel(logger: Logger) {
 		return this.executeQueuedLlmCall({
@@ -170,7 +172,7 @@ export class TranslationLlmClient {
 			contentLength: CONNECTIVITY_TEST_MESSAGE.length,
 			attemptLabel: "LLM connectivity test",
 			runAttempt: () =>
-				this.openai.chat.completions.create({
+				this.createChatCompletion({
 					model: this.model,
 					messages: [{ role: "user", content: CONNECTIVITY_TEST_MESSAGE }],
 					max_completion_tokens: CONNECTIVITY_TEST_MAX_TOKENS,
