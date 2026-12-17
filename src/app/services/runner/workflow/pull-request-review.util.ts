@@ -38,27 +38,45 @@ function isQualifyingReviewer(
 }
 
 /**
- * Whether a qualifying maintainer left an `APPROVED` review as their latest submission.
+ * Keeps each qualifying reviewer's latest decisive review, ignoring comment-only reviews.
  *
  * @param reviews Pull request reviews on the translation pull request
  *
- * @returns `true` when the latest qualifying review per author is `APPROVED`
+ * @returns Map from reviewer login to that reviewer's latest `APPROVED`, `CHANGES_REQUESTED` or `DISMISSED` review
  */
-export function hasQualifyingApprovedReview(reviews: readonly PullRequestReviewSnapshot[]) {
-	const latestReviewByLogin = new Map<string, PullRequestReviewSnapshot>();
+function latestDecisiveReviewByLogin(reviews: readonly PullRequestReviewSnapshot[]) {
+	const latest = new Map<string, PullRequestReviewSnapshot>();
 
 	for (const review of reviews) {
-		if (!isQualifyingReviewer(review)) {
+		const isDecisive = DECISIVE_REVIEW_STATES.has(review.state);
+		if (!isDecisive || !isQualifyingReviewer(review)) {
 			continue;
 		}
 
-		const existing = latestReviewByLogin.get(review.login);
+		const existing = latest.get(review.login);
 		if (!existing || review.submittedAt > existing.submittedAt) {
-			latestReviewByLogin.set(review.login, review);
+			latest.set(review.login, review);
 		}
 	}
 
-	return [...latestReviewByLogin.values()].some((review) => review.state === "APPROVED");
+	return latest;
+}
+
+/**
+ * Whether a qualifying maintainer's latest decisive review is an approval.
+ *
+ * Takes each qualifying author's latest decisive review (`APPROVED`, `CHANGES_REQUESTED` or
+ * `DISMISSED`) and reports whether any of them is `APPROVED`. Comment-only reviews don't count,
+ * so an approval followed by a comment keeps the approval.
+ *
+ * @param reviews Pull request reviews on the translation pull request
+ *
+ * @returns `true` when a qualifying author's latest decisive review is `APPROVED`
+ */
+export function hasQualifyingApprovedReview(reviews: readonly PullRequestReviewSnapshot[]) {
+	return [...latestDecisiveReviewByLogin(reviews).values()].some(
+		(review) => review.state === "APPROVED",
+	);
 }
 
 /**
@@ -73,21 +91,7 @@ export function hasQualifyingApprovedReview(reviews: readonly PullRequestReviewS
  * @returns `true` when the PR is waiting on fixes a maintainer asked for
  */
 export function hasPendingChangesRequestedReview(reviews: readonly PullRequestReviewSnapshot[]) {
-	const latestDecisiveReviewByLogin = new Map<string, PullRequestReviewSnapshot>();
-
-	for (const review of reviews) {
-		const isDecisive = DECISIVE_REVIEW_STATES.has(review.state);
-		if (!isDecisive || !isQualifyingReviewer(review)) {
-			continue;
-		}
-
-		const existing = latestDecisiveReviewByLogin.get(review.login);
-		if (!existing || review.submittedAt > existing.submittedAt) {
-			latestDecisiveReviewByLogin.set(review.login, review);
-		}
-	}
-
-	return [...latestDecisiveReviewByLogin.values()].some(
+	return [...latestDecisiveReviewByLogin(reviews).values()].some(
 		(review) => review.state === "CHANGES_REQUESTED",
 	);
 }
