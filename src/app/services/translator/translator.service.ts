@@ -11,17 +11,14 @@ import type {
 	OpenRouterModelLimitsService,
 } from "@/app/services/openrouter/";
 
-import type {
-	TranslationLlmUsageSnapshot,
-	TranslationLlmUsageTotals,
-} from "./llm/translation-llm.usage";
+import type { BodyTranslationResult, TranslationPath } from "./body-translation.types";
+import type { TranslationLlmUsageTotals } from "./llm/translation-llm.usage";
 import type { InlineGroupSegment } from "./markdown/segments/inline-groups.util";
 import type {
 	BodySegmentExtractionResult,
 	SegmentTranslationMap,
 	TranslatableSegment,
 } from "./markdown/segments/types";
-import type { TranslationFileContext, TranslationPath } from "./translation-file-context";
 import type { FrontmatterBatchFieldKey } from "./translator-frontmatter-batch.schema";
 import type { SegmentBatchRequestItem } from "./translator-segment-batch.schema";
 import type { ReviewerValidationNotice } from "./validation/validation.types";
@@ -39,9 +36,9 @@ import { ApplicationError, ErrorCode } from "@/shared/errors/";
 import { ChunksManager } from "./chunking";
 import { SYSTEM_PROMPT_TOKEN_RESERVE } from "./chunking/chunking.constants";
 import { LegacyBodyTranslationService } from "./legacy";
+import { LlmUsageMeter } from "./llm-usage-meter";
 import { SegmentBatchTranslator } from "./llm/segment-batch.translator";
 import { TranslationLlmClient } from "./llm/translation-llm.client";
-import { mergeTranslationLlmUsage } from "./llm/translation-llm.usage";
 import { TranslationPromptBuilder } from "./llm/translation-prompt.builder";
 import { stripSpuriousOuterMarkdownFencesWhenSourceHadNoFences } from "./markdown/artifacts";
 import {
@@ -68,7 +65,6 @@ import {
 	sanitizeSegmentTranslation,
 } from "./postprocess/translation-output-cleanup";
 import { TranslationFile } from "./translation-file";
-import { createTranslationFileContext } from "./translation-file-context";
 import { isSegmentTranslationLegacyFallbackEligible } from "./translator-error.helpers";
 import { SEGMENT_BATCH_MAX_ITEMS_PER_BATCH } from "./translator.constants";
 import { PostTranslationValidationService } from "./validation/post-translation-validation.service";
@@ -79,7 +75,7 @@ export * from "./translation-file";
 export * from "./llm/translation-system-prompt.types";
 export * from "./validation/validation.types";
 export * from "./llm/translation-llm.usage";
-export * from "./translation-file-context";
+export * from "./body-translation.types";
 
 /** Result from translating a file */
 export interface TranslationResult {
@@ -416,7 +412,7 @@ export class TranslatorService {
 		}
 
 		const translationStartTime = Date.now();
-		const fileContext = createTranslationFileContext();
+		const usageMeter = new LlmUsageMeter();
 
 		const verbatimMask =
 			env.MASK_VERBATIM_LARGE_FENCES ?
@@ -475,11 +471,12 @@ export class TranslatorService {
 		const sourceBodyForArtifacts =
 			fileBodySplit.rest.length > 0 ? fileBodySplit.rest : file.content;
 
-		let translatedContent = await this.translateMarkdownBody(
+		const bodyResult = await this.translateMarkdownBody(
 			segmentBodyWorkFile,
 			legacyBodyWorkFile,
-			fileContext,
+			usageMeter,
 		);
+		let translatedContent = bodyResult.text;
 
 		if (verbatimMask && verbatimMask.replacements.length > 0) {
 			translatedContent = restoreMaskedVerbatimFences(translatedContent, verbatimMask.replacements);
@@ -497,7 +494,7 @@ export class TranslatorService {
 				frontmatterParts ?
 					buildFrontmatterBlock(
 						frontmatterParts.bom,
-						await this.translateFrontmatterStringFields(frontmatterParts.inner, file, fileContext),
+						await this.translateFrontmatterStringFields(frontmatterParts.inner, file, usageMeter),
 					)
 				:	preservedYamlBlock;
 
@@ -562,8 +559,8 @@ export class TranslatorService {
 				durationMs: translationDuration,
 				sizeRatio: (translatedContent.length / file.content.length).toFixed(2),
 				advisoryGuardCount,
-				translationPath: fileContext.translationPath,
-				llmUsage: fileContext.llmUsage,
+				translationPath: bodyResult.path,
+				llmUsage: usageMeter.totals,
 			},
 			"Translation completed successfully",
 		);
@@ -571,22 +568,9 @@ export class TranslatorService {
 		return {
 			content: cleanupTranslatedContent(translatedContent, file),
 			reviewerNotices,
-			llmUsage: fileContext.llmUsage,
-			translationPath: fileContext.translationPath,
+			llmUsage: usageMeter.totals,
+			translationPath: bodyResult.path,
 		};
-	}
-
-	/**
-	 * Adds one completion's usage into the per-file accumulator for {@link translateContent}.
-	 *
-	 * @param fileContext Per-call translation state for the active file
-	 * @param usage Token and cost snapshot from an LLM call, if reported
-	 */
-	private recordLlmUsage(
-		fileContext: TranslationFileContext,
-		usage: TranslationLlmUsageSnapshot | null,
-	): void {
-		fileContext.llmUsage = mergeTranslationLlmUsage(fileContext.llmUsage, usage);
 	}
 
 	/**
@@ -594,14 +578,14 @@ export class TranslatorService {
 	 *
 	 * @param innerYaml The inner YAML of the frontmatter document
 	 * @param file The file instance for logger context
-	 * @param fileContext Per-call translation state for the active file
+	 * @param usageMeter Accumulator for LLM usage across the active file
 	 *
 	 * @returns The translated YAML frontmatter document
 	 */
 	private async translateFrontmatterStringFields(
 		innerYaml: string,
 		file: TranslationFile,
-		fileContext: TranslationFileContext,
+		usageMeter: LlmUsageMeter,
 	) {
 		let doc;
 
@@ -646,7 +630,7 @@ export class TranslatorService {
 			file,
 			batchItems,
 		);
-		this.recordLlmUsage(fileContext, usage);
+		usageMeter.record(usage);
 		const translatedByKey = new Map(
 			envelope.items.map((item) => [item.fieldKey, item.translated] as const),
 		);
@@ -695,15 +679,15 @@ export class TranslatorService {
 	 *
 	 * @param segmentBodyWorkFile Work file whose `content` is the unmasked markdown body (frontmatter already split off)
 	 * @param legacyBodyWorkFile Work file whose `content` is the body for full-body fallback (masked when verbatim masking is on)
-	 * @param fileContext Per-call translation state for the active file
+	 * @param usageMeter Accumulator for LLM usage across the active file
 	 *
-	 * @returns Translated markdown body before frontmatter merge
+	 * @returns Translated markdown body before frontmatter merge, with the path that produced it
 	 */
 	private async translateMarkdownBody(
 		segmentBodyWorkFile: TranslationFile,
 		legacyBodyWorkFile: TranslationFile,
-		fileContext: TranslationFileContext,
-	) {
+		usageMeter: LlmUsageMeter,
+	): Promise<BodyTranslationResult> {
 		const extraction = extractTranslatableBodySegments(segmentBodyWorkFile.content);
 
 		if (!isSegmentTranslationEligible(extraction.parseWarnings)) {
@@ -711,17 +695,13 @@ export class TranslatorService {
 				{ parseWarnings: extraction.parseWarnings, path: segmentBodyWorkFile.path },
 				"Segment extraction unsafe; falling back to full-body translation",
 			);
-			return this.legacyBodyTranslation.translateMarkdownBodyLegacy(
-				legacyBodyWorkFile,
-				fileContext,
-			);
+			return this.legacyBodyTranslation.translateMarkdownBodyLegacy(legacyBodyWorkFile, usageMeter);
 		}
 
 		const translatableSegments = filterTranslatableSegments(extraction.segments, true);
 
 		if (translatableSegments.length === 0) {
-			fileContext.translationPath = "segment-noop";
-			return segmentBodyWorkFile.content;
+			return { text: segmentBodyWorkFile.content, path: "segment-noop" };
 		}
 
 		const translatableCharCount = translatableSegments.reduce(
@@ -746,10 +726,9 @@ export class TranslatorService {
 				segmentBodyWorkFile,
 				translatableSegments,
 				extraction,
-				fileContext,
+				usageMeter,
 			);
-			fileContext.translationPath = "segment";
-			return translated;
+			return { text: translated, path: "segment" };
 		} catch (error) {
 			if (!isSegmentTranslationLegacyFallbackEligible(error)) {
 				throw error;
@@ -762,10 +741,7 @@ export class TranslatorService {
 				},
 				"Segment batch translation failed; falling back to full-body translation",
 			);
-			return this.legacyBodyTranslation.translateMarkdownBodyLegacy(
-				legacyBodyWorkFile,
-				fileContext,
-			);
+			return this.legacyBodyTranslation.translateMarkdownBodyLegacy(legacyBodyWorkFile, usageMeter);
 		}
 	}
 
@@ -779,7 +755,7 @@ export class TranslatorService {
 	 * @param file Work file whose `content` is the markdown body
 	 * @param translatableSegments Translate- and policy-kind segments to send to the LLM
 	 * @param extraction Full body extraction including policy segments for reinsert ordering
-	 * @param fileContext Per-call translation state for the active file
+	 * @param usageMeter Accumulator for LLM usage across the active file
 	 *
 	 * @returns Translated markdown body before frontmatter merge
 	 */
@@ -787,7 +763,7 @@ export class TranslatorService {
 		file: TranslationFile,
 		translatableSegments: readonly TranslatableSegment[],
 		extraction: BodySegmentExtractionResult,
-		fileContext: TranslationFileContext,
+		usageMeter: LlmUsageMeter,
 	) {
 		const tokenBudget = this.managers.chunks.getMarkdownChunkSplitterTokenBudget();
 		const responseTokenBudget = this.managers.chunks.getSegmentBatchResponseTokenBudget();
@@ -808,9 +784,7 @@ export class TranslatorService {
 		);
 
 		const settledBatches = await Promise.allSettled(
-			batches.map((batch) =>
-				this.translateSegmentBatchItems(file, batch, segmentById, fileContext),
-			),
+			batches.map((batch) => this.translateSegmentBatchItems(file, batch, segmentById, usageMeter)),
 		);
 
 		for (const settled of settledBatches) {
@@ -831,7 +805,7 @@ export class TranslatorService {
 	 * @param file Work file for logging and prompt context
 	 * @param batchItems Segment batch request items
 	 * @param segmentById Lookup map for segment metadata used during snippet sanitization
-	 * @param fileContext Per-call translation state for the active file
+	 * @param usageMeter Accumulator for LLM usage across the active file
 	 *
 	 * @returns Map of segment id to cleaned translated text
 	 */
@@ -839,13 +813,13 @@ export class TranslatorService {
 		file: TranslationFile,
 		batchItems: readonly SegmentBatchRequestItem[],
 		segmentById: ReadonlyMap<string, TranslatableSegment>,
-		fileContext: TranslationFileContext,
+		usageMeter: LlmUsageMeter,
 	): Promise<SegmentTranslationMap> {
 		const translatedById = await this.segmentBatchTranslator.translate(
 			file,
 			batchItems,
 			(usage) => {
-				this.recordLlmUsage(fileContext, usage);
+				usageMeter.record(usage);
 			},
 		);
 
@@ -892,7 +866,7 @@ export class TranslatorService {
 			file,
 			rejectedGroups,
 			segmentById,
-			fileContext,
+			usageMeter,
 		);
 
 		return { ...translations, ...splitTranslations };
@@ -904,7 +878,7 @@ export class TranslatorService {
 	 * @param file Work file for logging and prompt context
 	 * @param groups Rejected groups from one batch
 	 * @param segmentById Lookup map for segment metadata used during snippet sanitization
-	 * @param fileContext Per-call translation state for the active file
+	 * @param usageMeter Accumulator for LLM usage across the active file
 	 *
 	 * @returns Map of piece segment id to cleaned translated text
 	 */
@@ -912,7 +886,7 @@ export class TranslatorService {
 		file: TranslationFile,
 		groups: readonly InlineGroupSegment[],
 		segmentById: ReadonlyMap<string, TranslatableSegment>,
-		fileContext: TranslationFileContext,
+		usageMeter: LlmUsageMeter,
 	) {
 		const translations: Record<string, string> = {};
 
@@ -934,7 +908,7 @@ export class TranslatorService {
 		for (const batch of batches) {
 			Object.assign(
 				translations,
-				await this.translateSegmentBatchItems(file, batch, segmentById, fileContext),
+				await this.translateSegmentBatchItems(file, batch, segmentById, usageMeter),
 			);
 		}
 
