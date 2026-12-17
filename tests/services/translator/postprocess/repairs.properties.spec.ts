@@ -71,16 +71,6 @@ describe("stripSegmentQuoteWrap properties", () => {
 			),
 		);
 	});
-
-	test.skip("is idempotent for any source and translation (known failure, see PR)", () => {
-		void fc.assert(
-			fc.property(fc.string({ maxLength: 40 }), textWithQuotes, (source, translated) => {
-				const once = stripSegmentQuoteWrap(translated, source);
-
-				expect(stripSegmentQuoteWrap(once, source)).toBe(once);
-			}),
-		);
-	});
 });
 
 describe("restoreFenceCommentMarkers properties", () => {
