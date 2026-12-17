@@ -7,6 +7,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [S
 ### Fixed
 
 - Segment translations no longer lose the rest of a sentence at a quoted word. When the model copied an unescaped `"` into its JSON reply, the string closed early and the text after it was dropped, while the reply still parsed (seen in pt-br with Nemotron 3 Ultra, in prose and code comments). Straight double quotes in a segment are now sent as curly quotes, which can't close a JSON string, and turned back into straight quotes in the translation. A segment that still comes back cut is requested once more before it's kept.
+- The step summary under-reported tokens and cost on files that needed recovery: segment batch calls whose output was thrown away (a batch later split, retried or replaced by full-body translation) were left out. Every call now counts toward the totals.
 
 ## [0.4.0] - 2026-12-10
 

@@ -34,17 +34,12 @@ import {
 	maskLargeVerbatimFencedCodeBlocks,
 	restoreMaskedVerbatimFences,
 } from "@/app/utils/";
-import { isLlmCreditExhaustedError } from "@/app/utils/llm-rate-limit.util";
-import {
-	ApplicationError,
-	ErrorCode,
-	getSegmentBatchSplitReason,
-	isSegmentBatchSplittableError,
-} from "@/shared/errors/";
+import { ApplicationError, ErrorCode } from "@/shared/errors/";
 
 import { ChunksManager } from "./chunking";
 import { SYSTEM_PROMPT_TOKEN_RESERVE } from "./chunking/chunking.constants";
 import { LegacyBodyTranslationService } from "./legacy";
+import { SegmentBatchTranslator } from "./llm/segment-batch.translator";
 import { TranslationLlmClient } from "./llm/translation-llm.client";
 import { mergeTranslationLlmUsage } from "./llm/translation-llm.usage";
 import { TranslationPromptBuilder } from "./llm/translation-prompt.builder";
@@ -65,7 +60,6 @@ import {
 	packSegmentsIntoBatches,
 	reinsertSegments,
 	restoreInlineGroup,
-	splitSegmentBatchInHalf,
 } from "./markdown/segments";
 import {
 	applyMechanicalTranslationRepairs,
@@ -186,6 +180,9 @@ export class TranslatorService {
 	/** OpenAI chat completion transport with retries and rate limiting */
 	private readonly llmClient: TranslationLlmClient;
 
+	/** Segment batch translation with split, follow-up, and per-segment recovery */
+	private readonly segmentBatchTranslator: SegmentBatchTranslator;
+
 	/** Full-document and chunked markdown body translation fallback */
 	private readonly legacyBodyTranslation: LegacyBodyTranslationService;
 
@@ -233,6 +230,7 @@ export class TranslatorService {
 					this.resolveDocumentSourceLanguage(fullMarkdown),
 				getTranslationGuidelines: () => this.translationGuidelines,
 			});
+		this.segmentBatchTranslator = new SegmentBatchTranslator(this.llmClient);
 		this.legacyBodyTranslation =
 			dependencies.legacyBodyTranslation ??
 			new LegacyBodyTranslationService({
@@ -806,43 +804,20 @@ export class TranslatorService {
 		);
 
 		for (const batch of batches) {
-			try {
-				const batchTranslations = await this.translateSegmentBatchItems(
-					file,
-					batch,
-					segmentById,
-					fileContext,
-				);
-				Object.assign(translations, batchTranslations);
-			} catch (error) {
-				if (isLlmCreditExhaustedError(error)) throw error;
-
-				file.logger.warn(
-					{
-						path: file.path,
-						segmentCount: batch.length,
-						error: error instanceof Error ? error.message : String(error),
-					},
-					"Segment batch failed after split retries; retrying items individually",
-				);
-
-				for (const item of batch) {
-					const itemTranslations = await this.translateSegmentBatchItems(
-						file,
-						[item],
-						segmentById,
-						fileContext,
-					);
-					Object.assign(translations, itemTranslations);
-				}
-			}
+			Object.assign(
+				translations,
+				await this.translateSegmentBatchItems(file, batch, segmentById, fileContext),
+			);
 		}
 
 		return reinsertSegments(file.content, translations, [...extraction.segments, ...groups]);
 	}
 
 	/**
-	 * Translates one segment batch, splitting in half when completion tokens truncate output.
+	 * Translates one segment batch, then cleans each translation and restores inline groups.
+	 *
+	 * Inline groups whose tagged translation cannot be restored are translated again as their
+	 * separate pieces.
 	 *
 	 * @param file Work file for logging and prompt context
 	 * @param batchItems Segment batch request items
@@ -857,67 +832,61 @@ export class TranslatorService {
 		segmentById: ReadonlyMap<string, TranslatableSegment>,
 		fileContext: TranslationFileContext,
 	): Promise<SegmentTranslationMap> {
-		try {
-			const { envelope, usage } = await this.llmClient.callLanguageModelSegmentBatch(
-				file,
-				batchItems,
+		const translatedById = await this.segmentBatchTranslator.translate(
+			file,
+			batchItems,
+			(usage) => {
+				this.recordLlmUsage(fileContext, usage);
+			},
+		);
+
+		const translations: Record<string, string> = {};
+		const rejectedGroups: InlineGroupSegment[] = [];
+
+		for (const [segmentId, translated] of translatedById) {
+			const batchItem = batchItems.find((candidate) => candidate.segmentId === segmentId);
+			const segment = segmentById.get(segmentId);
+			const snippetFile = new TranslationFile(
+				translated,
+				`${file.filename}#${segmentId}`,
+				file.path,
+				file.sha,
+				file.logger,
+				file.documentSourceLanguage,
 			);
-			this.recordLlmUsage(fileContext, usage);
-
-			const translations: Record<string, string> = {};
-			const rejectedGroups: InlineGroupSegment[] = [];
-
-			for (const item of envelope.items) {
-				const batchItem = batchItems.find((candidate) => candidate.segmentId === item.segmentId);
-				const segment = segmentById.get(item.segmentId);
-				const snippetFile = new TranslationFile(
-					item.translated,
-					`${file.filename}#${item.segmentId}`,
-					file.path,
-					file.sha,
-					file.logger,
-					file.documentSourceLanguage,
-				);
-				const sanitized = sanitizeSegmentTranslation(
-					item.translated,
-					segment?.sourceText ?? batchItem?.source ?? item.translated,
-					segment?.path ?? "",
-					snippetFile,
-				);
-
-				if (!segment || !isInlineGroupSegment(segment)) {
-					translations[item.segmentId] = sanitized;
-					continue;
-				}
-
-				const restored = restoreInlineGroup(sanitized, segment);
-
-				if (restored === null) {
-					file.logger.debug(
-						{ segmentId: segment.id, source: segment.sourceText, translated: sanitized },
-						"Inline group translation rejected",
-					);
-					rejectedGroups.push(segment);
-				} else {
-					translations[item.segmentId] = restored;
-				}
-			}
-
-			const splitTranslations = await this.translateRejectedInlineGroups(
-				file,
-				rejectedGroups,
-				segmentById,
-				fileContext,
+			const sanitized = sanitizeSegmentTranslation(
+				translated,
+				segment?.sourceText ?? batchItem?.source ?? translated,
+				segment?.path ?? "",
+				snippetFile,
 			);
 
-			return { ...translations, ...splitTranslations };
-		} catch (error) {
-			if (!this.shouldSplitSegmentBatchOnError(batchItems, error)) {
-				throw error;
+			if (!segment || !isInlineGroupSegment(segment)) {
+				translations[segmentId] = sanitized;
+				continue;
 			}
 
-			return this.recoverSegmentBatchViaSplit(error, file, batchItems, segmentById, fileContext);
+			const restored = restoreInlineGroup(sanitized, segment);
+
+			if (restored === null) {
+				file.logger.debug(
+					{ segmentId: segment.id, source: segment.sourceText, translated: sanitized },
+					"Inline group translation rejected",
+				);
+				rejectedGroups.push(segment);
+			} else {
+				translations[segmentId] = restored;
+			}
 		}
+
+		const splitTranslations = await this.translateRejectedInlineGroups(
+			file,
+			rejectedGroups,
+			segmentById,
+			fileContext,
+		);
+
+		return { ...translations, ...splitTranslations };
 	}
 
 	/**
@@ -961,65 +930,5 @@ export class TranslatorService {
 		}
 
 		return translations;
-	}
-
-	/**
-	 * Returns whether a failed multi-item segment batch can be recovered by splitting and retrying halves.
-	 *
-	 * @param batchItems Segment batch items from the failed call
-	 * @param error Caught rejection from segment batch translation
-	 *
-	 * @returns `true` when the batch has more than one item and the error is splittable
-	 */
-	private shouldSplitSegmentBatchOnError(
-		batchItems: readonly SegmentBatchRequestItem[],
-		error: unknown,
-	) {
-		return batchItems.length > 1 && isSegmentBatchSplittableError(error);
-	}
-
-	/**
-	 * Recovers a failed segment batch by translating each half recursively.
-	 *
-	 * @param error Caught splittable rejection from {@link translateSegmentBatchItems}
-	 * @param file Work file for the document being translated
-	 * @param batchItems Full segment batch that failed
-	 * @param segmentById Lookup of segment metadata by id
-	 * @param fileContext Per-call translation state for the active file
-	 *
-	 * @returns Merged translations from both halves
-	 */
-	private async recoverSegmentBatchViaSplit(
-		error: unknown,
-		file: TranslationFile,
-		batchItems: readonly SegmentBatchRequestItem[],
-		segmentById: ReadonlyMap<string, TranslatableSegment>,
-		fileContext: TranslationFileContext,
-	): Promise<SegmentTranslationMap> {
-		const [firstHalf, secondHalf] = splitSegmentBatchInHalf(batchItems);
-
-		file.logger.info(
-			{
-				segmentCount: batchItems.length,
-				firstHalfCount: firstHalf.length,
-				reason: getSegmentBatchSplitReason(error),
-			},
-			"Segment batch failed; splitting batch and retrying halves",
-		);
-
-		const firstTranslations = await this.translateSegmentBatchItems(
-			file,
-			firstHalf,
-			segmentById,
-			fileContext,
-		);
-		const secondTranslations = await this.translateSegmentBatchItems(
-			file,
-			secondHalf,
-			segmentById,
-			fileContext,
-		);
-
-		return { ...firstTranslations, ...secondTranslations };
 	}
 }

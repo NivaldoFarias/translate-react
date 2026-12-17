@@ -95,113 +95,77 @@ export function handleTopLevelError(error: unknown, logger: Logger): void {
 	);
 }
 
+/** Ways an LLM response can be unusable even though the request itself succeeded */
+export const LLM_OUTPUT_FAILURES = {
+	/** The model stopped at the completion token limit */
+	truncated: "truncated",
+
+	/** Segment batch response ids did not match the requested segments */
+	idMismatch: "id-mismatch",
+
+	/** Segment batch response was not valid JSON or failed schema validation */
+	structuredOutput: "structured-output",
+} as const;
+
+/** One of the {@link LLM_OUTPUT_FAILURES} kinds */
+export type LlmOutputFailure = (typeof LLM_OUTPUT_FAILURES)[keyof typeof LLM_OUTPUT_FAILURES];
+
+/** Metadata key on {@link ApplicationError} that carries an {@link LlmOutputFailure} */
+const LLM_OUTPUT_FAILURE_METADATA_KEY = "llmOutputFailure";
+
+/**
+ * Returns whether a value is one of the {@link LLM_OUTPUT_FAILURES}.
+ *
+ * @param value Value read from error metadata
+ *
+ * @returns `true` when `value` is a known failure kind
+ */
+function isLlmOutputFailure(value: unknown): value is LlmOutputFailure {
+	return Object.values<unknown>(LLM_OUTPUT_FAILURES).includes(value);
+}
+
+/**
+ * Reads the LLM output failure kind from an error, including when wrapped in {@link AbortError}.
+ *
+ * Translation code sets it as `metadata.llmOutputFailure` on the {@link ApplicationError} it
+ * throws, so callers branch on a typed value instead of the error message.
+ *
+ * @param error Caught rejection from an LLM completion call
+ *
+ * @returns The failure kind, or `undefined` when the error is not an LLM output failure
+ *
+ * @example
+ * ```typescript
+ * const error = new ApplicationError("Segment batch response was not valid JSON", ErrorCode.TranslationFailed, "op", {
+ *   llmOutputFailure: LLM_OUTPUT_FAILURES.structuredOutput,
+ * });
+ * getLlmOutputFailure(new AbortError(error)); // "structured-output"
+ * ```
+ */
+export function getLlmOutputFailure(error: unknown): LlmOutputFailure | undefined {
+	if (error instanceof AbortError) {
+		return getLlmOutputFailure(error.originalError);
+	}
+
+	if (!(error instanceof ApplicationError)) return undefined;
+
+	const metadata: unknown = error.metadata;
+	if (!isRecord(metadata)) return undefined;
+
+	const failure = metadata[LLM_OUTPUT_FAILURE_METADATA_KEY];
+
+	return isLlmOutputFailure(failure) ? failure : undefined;
+}
+
 /**
  * Returns whether `error` is a max-completion-token truncation from the translator.
- *
- * Matches {@link ApplicationError} with a truncated-output message, including when
- * wrapped in {@link AbortError} from `p-retry`.
  *
  * @param error Caught rejection from an LLM completion call (e.g. `TranslationLlmClient.callLanguageModel`)
  *
  * @returns `true` when the model stopped at the completion token limit
  */
 export function isCompletionLengthTruncationError(error: unknown) {
-	if (error instanceof ApplicationError && error.code === ErrorCode.TranslationFailed) {
-		return error.message.includes("truncated output");
-	}
-
-	if (error instanceof AbortError) {
-		return isCompletionLengthTruncationError(error.originalError);
-	}
-
-	return false;
-}
-
-/**
- * Returns whether `error` is a segment batch id mismatch after LLM structured output validation.
- *
- * @param error Caught rejection from segment batch translation
- *
- * @returns `true` when requested and response segment ids do not match
- */
-export function isSegmentBatchIdMismatchError(error: unknown) {
-	if (error instanceof ApplicationError && error.code === ErrorCode.TranslationFailed) {
-		return error.message === "Segment batch response ids do not match requested segments";
-	}
-
-	if (error instanceof AbortError) {
-		return isSegmentBatchIdMismatchError(error.originalError);
-	}
-
-	return false;
-}
-
-/**
- * Returns whether `error` is a JSON-parse or schema-validation failure on a segment batch response.
- *
- * Matches "Segment batch response was not valid JSON" and "Segment batch response failed schema
- * validation", including when wrapped in {@link AbortError} from `p-retry`.
- *
- * @param error Caught rejection from segment batch translation
- *
- * @returns `true` when the LLM returned unparseable or schema-invalid segment JSON
- */
-export function isSegmentBatchStructuredOutputError(error: unknown) {
-	if (error instanceof ApplicationError && error.code === ErrorCode.TranslationFailed) {
-		return (
-			error.message === "Segment batch response was not valid JSON" ||
-			error.message === "Segment batch response failed schema validation"
-		);
-	}
-
-	if (error instanceof AbortError) {
-		return isSegmentBatchStructuredOutputError(error.originalError);
-	}
-
-	return false;
-}
-
-/** Log reason when a segment batch is split after a splittable failure */
-export type SegmentBatchSplitReason =
-	"completion_token_limit" | "segment_batch_id_mismatch" | "structured_output_error";
-
-/**
- * Returns whether a segment batch failure can be recovered by splitting the batch.
- *
- * Matches completion truncation, id mismatches, and JSON parse or schema validation
- * failures, including when wrapped in {@link AbortError} from `p-retry`.
- *
- * @param error Caught rejection from segment batch translation
- *
- * @returns `true` when the translator should split the batch instead of retrying the same payload
- */
-export function isSegmentBatchSplittableError(error: unknown) {
-	return (
-		isCompletionLengthTruncationError(error) ||
-		isSegmentBatchIdMismatchError(error) ||
-		isSegmentBatchStructuredOutputError(error)
-	);
-}
-
-/**
- * Resolves the log reason for a splittable segment batch failure.
- *
- * @param error Caught rejection from segment batch translation
- *
- * @returns Split reason for structured logging
- *
- * @see {@link isSegmentBatchSplittableError}
- */
-export function getSegmentBatchSplitReason(error: unknown): SegmentBatchSplitReason {
-	if (isCompletionLengthTruncationError(error)) {
-		return "completion_token_limit";
-	}
-
-	if (isSegmentBatchIdMismatchError(error)) {
-		return "segment_batch_id_mismatch";
-	}
-
-	return "structured_output_error";
+	return getLlmOutputFailure(error) === LLM_OUTPUT_FAILURES.truncated;
 }
 
 /**

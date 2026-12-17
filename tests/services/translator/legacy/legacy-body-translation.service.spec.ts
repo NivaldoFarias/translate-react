@@ -6,7 +6,7 @@ import type { TranslationLlmClient } from "@/app/services/translator/llm/transla
 
 import { LegacyBodyTranslationService } from "@/app/services/translator/legacy/legacy-body-translation.service";
 import { createTranslationFileContext } from "@/app/services/translator/translation-file-context";
-import { ApplicationError, ErrorCode } from "@/shared/errors/";
+import { ApplicationError, ErrorCode, LLM_OUTPUT_FAILURES } from "@/shared/errors/";
 
 import { createTranslationFileFixture } from "@tests/fixtures";
 
@@ -16,6 +16,7 @@ function createTruncationError() {
 			"Language model response ended at max completion tokens (truncated output)",
 			ErrorCode.TranslationFailed,
 			"TranslationLlmClient.callLanguageModel",
+			{ llmOutputFailure: LLM_OUTPUT_FAILURES.truncated },
 		),
 	);
 }

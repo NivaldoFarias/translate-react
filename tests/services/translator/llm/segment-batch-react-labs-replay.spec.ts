@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, test } from "bun:test";
 import type { TranslationLlmClientDependencies } from "@/app/services/translator/llm/translation-llm.client.types";
 
 import { localeService } from "@/app/composition";
+import { SegmentBatchTranslator } from "@/app/services/translator/llm/segment-batch.translator";
 import { TranslationLlmClient } from "@/app/services/translator/llm/translation-llm.client";
 import { TranslationPromptBuilder } from "@/app/services/translator/llm/translation-prompt.builder";
 
@@ -72,7 +73,7 @@ describe("react-labs segment batch replay", () => {
 			);
 		});
 
-		const llmClient = createReplayLlmClient();
+		const translator = new SegmentBatchTranslator(createReplayLlmClient());
 		const file = createTranslationFileFixture({ content: "# Labs\n\nReact Labs" });
 		const batchItems = [
 			{
@@ -85,11 +86,11 @@ describe("react-labs segment batch replay", () => {
 			},
 		];
 
-		const { envelope } = await llmClient.callLanguageModelSegmentBatch(file, batchItems);
+		const translations = await translator.translate(file, batchItems, () => undefined);
 
-		expect(envelope.items).toEqual([
-			{ segmentId: REACT_LABS_SWAP_REAL_IDS.extra, translated: "first-pt" },
-			{ segmentId: REACT_LABS_SWAP_REAL_IDS.missing, translated: "second-pt" },
+		expect([...translations]).toEqual([
+			[REACT_LABS_SWAP_REAL_IDS.extra, "first-pt"],
+			[REACT_LABS_SWAP_REAL_IDS.missing, "second-pt"],
 		]);
 
 		const firstCallParams = mockChatCompletionsCreate.mock.calls[0]?.[0] as {

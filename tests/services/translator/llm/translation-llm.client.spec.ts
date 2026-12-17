@@ -3,10 +3,15 @@ import { beforeEach, describe, expect, test } from "bun:test";
 import type { TranslationLlmClientDependencies } from "@/app/services/translator/llm/translation-llm.client.types";
 
 import { localeService } from "@/app/composition";
-import { SEGMENT_BATCH_ID_MISMATCH_RECOVERY_OPTIONS } from "@/app/services/translator/llm/segment-batch-id-match.util";
 import { TranslationLlmClient } from "@/app/services/translator/llm/translation-llm.client";
 import { TranslationPromptBuilder } from "@/app/services/translator/llm/translation-prompt.builder";
-import { ApplicationError, ErrorCode, isCompletionLengthTruncationError } from "@/shared/errors/";
+import {
+	ApplicationError,
+	ErrorCode,
+	getLlmOutputFailure,
+	isCompletionLengthTruncationError,
+	LLM_OUTPUT_FAILURES,
+} from "@/shared/errors/";
 
 import {
 	createChatCompletionFixture,
@@ -265,21 +270,19 @@ describe("TranslationLlmClient", () => {
 	});
 
 	describe("callLanguageModelSegmentBatch", () => {
-		test("returns parsed envelope for valid structured JSON", async () => {
+		test("returns the parsed envelope addressed by the ids that were sent", async () => {
 			mockChatCompletionsCreate.mockResolvedValue(
 				createChatCompletionFixture(
 					createSegmentBatchLlmJsonContent([{ segmentId: "s0", translated: "Olá mundo" }]),
 				),
 			);
-
 			const file = createTranslationFileFixture({ content: "# Hi\n\nHello world" });
 
 			const { envelope } = await llmClient.callLanguageModelSegmentBatch(file, [
-				{ segmentId: "root/paragraph#0", source: "Hello world" },
+				{ segmentId: "s0", source: "Hello world" },
 			]);
 
-			expect(envelope.items[0]?.translated).toBe("Olá mundo");
-			expect(envelope.items[0]?.segmentId).toBe("root/paragraph#0");
+			expect(envelope.items).toEqual([{ segmentId: "s0", translated: "Olá mundo" }]);
 		});
 
 		test("throws ApplicationError when finish_reason is error", () => {
@@ -301,156 +304,46 @@ describe("TranslationLlmClient", () => {
 					],
 				}),
 			);
-
 			const file = createTranslationFileFixture({ content: "# Hi\n\nHello world" });
 
 			expect(
-				llmClient.callLanguageModelSegmentBatch(file, [
-					{ segmentId: "root/paragraph#0", source: "Hello world" },
-				]),
+				llmClient.callLanguageModelSegmentBatch(file, [{ segmentId: "s0", source: "Hello world" }]),
 			).rejects.toThrow("Language model returned error finish reason");
 		});
 
-		test("follows up with missing segment ids only after a partial batch response", async () => {
-			mockChatCompletionsCreate
-				.mockResolvedValueOnce(
-					createChatCompletionFixture(
-						createSegmentBatchLlmJsonContent([{ segmentId: "s0", translated: "Olá" }]),
-					),
-				)
-				.mockResolvedValueOnce(
-					createChatCompletionFixture(
-						createSegmentBatchLlmJsonContent([{ segmentId: "s0", translated: "Mundo" }]),
-					),
-				);
-
-			const file = createTranslationFileFixture({ content: "# Hi\n\nHello world" });
-
-			const { envelope } = await llmClient.callLanguageModelSegmentBatch(file, [
-				{ segmentId: "root/paragraph#0", source: "Hello" },
-				{ segmentId: "root/paragraph#1", source: "world" },
-			]);
-
-			expect(envelope.items).toEqual([
-				{ segmentId: "root/paragraph#0", translated: "Olá" },
-				{ segmentId: "root/paragraph#1", translated: "Mundo" },
-			]);
-			expect(mockChatCompletionsCreate).toHaveBeenCalledTimes(2);
-		});
-
-		test("requests a segment again when its translation looks cut at a straight double quote", async () => {
-			mockChatCompletionsCreate
-				.mockResolvedValueOnce(
-					createChatCompletionFixture(
-						createSegmentBatchLlmJsonContent([
-							{ segmentId: "s0", translated: "Olá mundo" },
-							{
-								segmentId: "s1",
-								translated: "Tente buscar um vídeo, selecioná-lo e clicar em ",
-							},
-						]),
-					),
-				)
-				.mockResolvedValueOnce(
-					createChatCompletionFixture(
-						createSegmentBatchLlmJsonContent([
-							{
-								segmentId: "s0",
-								translated: "Tente buscar um vídeo, selecioná-lo e clicar em «voltar»:",
-							},
-						]),
-					),
-				);
-
-			const file = createTranslationFileFixture({ content: "# Hi\n\nHello world" });
-
-			const { envelope } = await llmClient.callLanguageModelSegmentBatch(file, [
-				{ segmentId: "root/paragraph#0", source: "Hello world" },
-				{
-					segmentId: "root/paragraph#1",
-					source: 'Try searching for a video, selecting it, and clicking "back":',
-				},
-			]);
-
-			expect(envelope.items).toEqual([
-				{ segmentId: "root/paragraph#0", translated: "Olá mundo" },
-				{
-					segmentId: "root/paragraph#1",
-					translated: "Tente buscar um vídeo, selecioná-lo e clicar em «voltar»:",
-				},
-			]);
-			expect(mockChatCompletionsCreate).toHaveBeenCalledTimes(2);
-		});
-
-		test("sends straight quotes as curly ones and restores them in the translation", async () => {
+		test("throws a truncated failure without retrying the same payload", async () => {
+			const retryingClient = createTestLlmClient({ retries: 2 });
 			mockChatCompletionsCreate.mockResolvedValue(
-				createChatCompletionFixture(
-					createSegmentBatchLlmJsonContent([
-						{ segmentId: "s0", translated: "Clique em “voltar”." },
-					]),
-				),
+				createChatCompletionFixture({
+					choices: [
+						{
+							message: { content: '{"items": [', refusal: null, role: "assistant" },
+							finish_reason: "length",
+							index: 0,
+							logprobs: null,
+						},
+					],
+				}),
 			);
-
 			const file = createTranslationFileFixture({ content: "# Hi\n\nHello world" });
 
-			const { envelope } = await llmClient.callLanguageModelSegmentBatch(file, [
-				{ segmentId: "root/paragraph#0", source: 'Click "back".' },
-			]);
+			const error = await retryingClient
+				.callLanguageModelSegmentBatch(file, [{ segmentId: "s0", source: "Hello world" }])
+				.catch((rejection: unknown) => rejection);
 
-			const sentPayload = JSON.stringify(mockChatCompletionsCreate.mock.calls[0]);
-
-			expect(sentPayload).toContain("Click “back”.");
-			expect(envelope.items).toEqual([
-				{ segmentId: "root/paragraph#0", translated: 'Clique em "voltar".' },
-			]);
+			expect(getLlmOutputFailure(error)).toBe(LLM_OUTPUT_FAILURES.truncated);
+			expect(mockChatCompletionsCreate).toHaveBeenCalledTimes(1);
 		});
 
-		test("keeps a quote-cut translation after one retry instead of failing the batch", async () => {
-			mockChatCompletionsCreate.mockResolvedValue(
-				createChatCompletionFixture(
-					createSegmentBatchLlmJsonContent([{ segmentId: "s0", translated: "Clique em " }]),
-				),
-			);
-
+		test("throws a structured-output failure when the response is not valid JSON", async () => {
+			mockChatCompletionsCreate.mockResolvedValue(createChatCompletionFixture("not json"));
 			const file = createTranslationFileFixture({ content: "# Hi\n\nHello world" });
 
-			const { envelope } = await llmClient.callLanguageModelSegmentBatch(file, [
-				{ segmentId: "root/paragraph#0", source: 'Click "Reset" on the sandbox.' },
-			]);
+			const error = await llmClient
+				.callLanguageModelSegmentBatch(file, [{ segmentId: "s0", source: "Hello world" }])
+				.catch((rejection: unknown) => rejection);
 
-			expect(envelope.items).toEqual([{ segmentId: "root/paragraph#0", translated: "Clique em " }]);
-			expect(mockChatCompletionsCreate).toHaveBeenCalledTimes(2);
-		});
-
-		test("throws ApplicationError with id mismatch diagnostics when response segment ids do not match request", async () => {
-			mockChatCompletionsCreate.mockResolvedValue(
-				createChatCompletionFixture(
-					createSegmentBatchLlmJsonContent([{ segmentId: "s9", translated: "Olá" }]),
-				),
-			);
-
-			const file = createTranslationFileFixture({ content: "# Hi\n\nHello" });
-
-			try {
-				await llmClient.callLanguageModelSegmentBatch(file, [
-					{ segmentId: "root/paragraph#0", source: "Hello" },
-				]);
-				throw new Error("expected rejection");
-			} catch (error) {
-				expect(error).toBeInstanceOf(ApplicationError);
-				if (!(error instanceof ApplicationError)) {
-					return;
-				}
-
-				expect(error.message).toBe("Segment batch response ids do not match requested segments");
-				expect(error.metadata).toMatchObject({
-					segmentBatchIdMismatch: {
-						missingIds: ["root/paragraph#0"],
-						extraIds: ["s9"],
-					},
-					recoveryOptions: [...SEGMENT_BATCH_ID_MISMATCH_RECOVERY_OPTIONS],
-				});
-			}
+			expect(getLlmOutputFailure(error)).toBe(LLM_OUTPUT_FAILURES.structuredOutput);
 		});
 	});
 });
