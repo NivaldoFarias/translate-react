@@ -14,6 +14,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [S
 - The step summary under-reported tokens and cost on files that needed recovery: segment batch calls whose output was thrown away (a batch later split, retried or replaced by full-body translation) were left out. Every call now counts toward the totals.
 - A model reply with no `choices` (OpenRouter can return an `error` object with HTTP 200, for example after an upstream timeout) no longer fails the file, or the startup connectivity check, on the first attempt. It used to crash with `TypeError: undefined is not an object (evaluating 'completion.choices[0]')`, which skipped the retry policy. It now raises a `NO_CONTENT` error that is retried and logs the provider's error.
 - Translated code comments no longer turn into broken code when the model drops the comment marker. A `//` line came back as plain text inside a `js` example (seen in pt-br with Nemotron 3 Ultra). The marker of the source comment (`//`, or `/*` and `*/`) is now put back.
+- Segment translations no longer come back wrapped in quote marks the source doesn't have. The model sometimes returned a whole paragraph or code comment as `«...»` (seen in ru with Nemotron 3 Ultra), which in a code comment broke the example. The outer quotes are now removed when the source isn't quoted.
 
 ## [0.4.0] - 2026-12-10
 
