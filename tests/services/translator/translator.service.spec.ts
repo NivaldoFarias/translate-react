@@ -196,18 +196,46 @@ describe("TranslatorService", () => {
 			expect(mockChatCompletionsCreate).toHaveBeenCalledTimes(1);
 		});
 
-		test("throws ApplicationError when LLM response has no id, usage, or choices", () => {
+		test("throws ApplicationError when LLM response has no id or usage", () => {
 			mockChatCompletionsCreate.mockResolvedValue(
 				createChatCompletionFixture({
 					id: undefined,
 					created: 0,
 					model: "test",
-					choices: [],
 					usage: undefined,
 				}),
 			);
 
 			expect(translatorService.testConnectivity()).rejects.toThrow("Invalid LLM API response");
+		});
+
+		test("throws NoContent ApplicationError when every connectivity reply has no choices", () => {
+			mockChatCompletionsCreate.mockResolvedValue(
+				createChatCompletionFixture({
+					created: 0,
+					model: "test",
+					choices: [],
+				}),
+			);
+
+			expect(translatorService.testConnectivity()).rejects.toMatchObject({
+				code: ErrorCode.NoContent,
+			});
+		});
+
+		test("retries a connectivity reply that has no choices", async () => {
+			const service = createTestTranslatorService({ retryConfig: { retries: 2, minTimeout: 1 } });
+			mockChatCompletionsCreate
+				.mockResolvedValueOnce({
+					...createChatCompletionFixture(),
+					choices: undefined,
+					error: { code: 504, message: "The operation was aborted" },
+				} as unknown as ReturnType<typeof createChatCompletionFixture>)
+				.mockResolvedValueOnce(createChatCompletionFixture());
+
+			await service.testConnectivity();
+
+			expect(mockChatCompletionsCreate).toHaveBeenCalledTimes(2);
 		});
 
 		test("recovers from a transient rate limit within the retry budget", async () => {
