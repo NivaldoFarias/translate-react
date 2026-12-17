@@ -6,13 +6,13 @@ import {
 	isLlmCreditExhaustedError,
 	isOpenRouterDailyFreeModelQuotaError,
 } from "@/app/utils/llm-rate-limit.util";
-import { ApplicationError, isSegmentBatchSplittableError } from "@/shared/errors/";
+import { ApplicationError, getLlmOutputFailure } from "@/shared/errors/";
 
 /**
  * Returns whether a segment translation failure should fall back to legacy full-body translation.
  *
- * Auth, quota, and non-splittable {@link ApplicationError} failures propagate instead of retrying
- * via the legacy path.
+ * Auth, quota, and {@link ApplicationError} failures without an `llmOutputFailure` kind propagate
+ * instead of retrying via the legacy path.
  *
  * @param error Caught rejection from segment batch translation
  *
@@ -35,7 +35,7 @@ export function isSegmentTranslationLegacyFallbackEligible(error: unknown) {
 	}
 
 	if (error instanceof ApplicationError) {
-		return isSegmentBatchSplittableError(error);
+		return getLlmOutputFailure(error) !== undefined;
 	}
 
 	return true;

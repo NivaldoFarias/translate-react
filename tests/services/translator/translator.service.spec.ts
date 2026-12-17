@@ -1158,12 +1158,17 @@ describe("TranslatorService", () => {
 					};
 
 					if (segmentBatchAttempts === 1 && payload.items.length > 1) {
-						return Promise.reject(
-							new ApplicationError(
-								"Language model response ended at max completion tokens (truncated output)",
-								ErrorCode.TranslationFailed,
-								"TranslationLlmClient.callLanguageModelSegmentBatch",
-							),
+						return Promise.resolve(
+							createChatCompletionFixture({
+								choices: [
+									{
+										message: { content: '{"items": [', refusal: null, role: "assistant" },
+										finish_reason: "length",
+										index: 0,
+										logprobs: null,
+									},
+								],
+							}),
 						);
 					}
 
@@ -1182,8 +1187,9 @@ describe("TranslatorService", () => {
 				const file = createTranslationFileFixture({ content: body });
 				const result = await translatorService.translateContent(file);
 
-				expect(segmentBatchAttempts).toBeGreaterThan(1);
-				expect(result.content).toContain("[pt]");
+				expect(segmentBatchAttempts).toBe(3);
+				expect(result.content).toContain("Alpha sentence.[pt]");
+				expect(result.content).toContain("Gamma sentence.[pt]");
 			});
 		});
 	});

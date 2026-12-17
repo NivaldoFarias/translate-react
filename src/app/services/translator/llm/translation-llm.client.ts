@@ -31,33 +31,20 @@ import {
 	isLlmCreditExhaustedError,
 	isOpenRouterDailyFreeModelQuotaError,
 } from "@/app/utils/";
-import { ApplicationError, ErrorCode, isSegmentBatchSplittableError } from "@/shared/errors/";
+import {
+	ApplicationError,
+	ErrorCode,
+	getLlmOutputFailure,
+	LLM_OUTPUT_FAILURES,
+} from "@/shared/errors/";
 
 import {
 	CONNECTIVITY_TEST_MAX_TOKENS,
 	CONNECTIVITY_TEST_MESSAGE,
 	LLM_TEMPERATURE,
-	SEGMENT_BATCH_MAX_PARTIAL_FOLLOW_UP_ROUNDS,
 } from "../translator.constants";
 
-import {
-	analyzeSegmentBatchIdMismatch,
-	isPartialSegmentBatchRetryEligible,
-	SEGMENT_BATCH_ID_MISMATCH_RECOVERY_OPTIONS,
-} from "./segment-batch-id-match.util";
-import {
-	buildOpaqueSegmentBatchPayload,
-	remapOpaqueSegmentBatchResponseItems,
-} from "./segment-batch-opaque-id.util";
-import {
-	findSegmentIdsCutAtStraightQuote,
-	protectStraightQuotesInSegment,
-	restoreStraightQuotes,
-} from "./segment-batch-quote-cut.util";
-import {
-	extractTranslationLlmUsageFromCompletion,
-	mergeTranslationLlmUsageSnapshots,
-} from "./translation-llm.usage";
+import { extractTranslationLlmUsageFromCompletion } from "./translation-llm.usage";
 
 /** Structured-output schema for batched YAML `description` translation (OpenRouter/OpenAI JSON mode). */
 const FRONTMATTER_BATCH_RESPONSE_FORMAT = zodResponseFormat(
@@ -338,6 +325,7 @@ export class TranslationLlmClient {
 								model: this.model,
 								contentLength: contentToTranslate.length,
 								finishReason,
+								llmOutputFailure: LLM_OUTPUT_FAILURES.truncated,
 								completionTokens: completion.usage?.completion_tokens,
 								promptTokens: completion.usage?.prompt_tokens,
 							},
@@ -524,19 +512,23 @@ export class TranslationLlmClient {
 	}
 
 	/**
-	 * Translates prose markdown segments in one structured LLM completion.
+	 * Sends one segment batch request to the model and parses its structured response.
+	 *
+	 * Retries transport errors. Unusable output (truncation, invalid JSON, schema failure) is not
+	 * retried: it throws at once with an `llmOutputFailure` kind so `SegmentBatchTranslator`
+	 * can split the batch instead. Ids are not checked here; the caller reconciles them.
 	 *
 	 * @param file Logical document being translated
-	 * @param batchItems Segment ids and source strings to translate
+	 * @param batchItems Segment ids and source strings exactly as they should be sent
 	 *
-	 * @returns Parsed envelope matching {@link segmentBatchTranslationEnvelopeSchema}
+	 * @returns Parsed envelope, usage snapshot, and completion fields for failure logs
 	 *
 	 * @throws {ApplicationError} When the model returns empty, truncated, or invalid JSON
 	 *
 	 * @example
 	 * ```typescript
 	 * const { envelope, usage } = await client.callLanguageModelSegmentBatch(file, [
-	 *   { segmentId: "root/paragraph#0", source: "Hello world" },
+	 *   { segmentId: "s0", source: "Hello world" },
 	 * ]);
 	 * ```
 	 */
@@ -546,224 +538,19 @@ export class TranslationLlmClient {
 	) {
 		file.documentSourceLanguage ??= await this.resolveDocumentSourceLanguage(file.content);
 
-		const requestPayload = segmentBatchRequestEnvelopeSchema.parse({ items: batchItems });
-		const userMessage = JSON.stringify(requestPayload);
-		const contentLengthForLog = userMessage.length;
+		const userMessage = JSON.stringify(
+			segmentBatchRequestEnvelopeSchema.parse({ items: batchItems }),
+		);
 
 		return this.executeQueuedLlmCall({
 			logger: file.logger,
-			contentLength: contentLengthForLog,
+			contentLength: userMessage.length,
 			attemptLabel: "LLM segment batch",
-			runAttempt: () =>
-				this.translateSegmentBatchCompletingAllIds(file, batchItems, contentLengthForLog),
+			runAttempt: () => this.performSingleSegmentBatchLlmCall(file, batchItems, userMessage),
 			handleAttemptError: (error) => {
-				this.abortRetryWhenSegmentBatchSplittable(error);
+				this.abortRetryOnLlmOutputFailure(error);
 			},
 		});
-	}
-
-	/**
-	 * Translates a segment batch, following up with missing ids only when the model drops items.
-	 *
-	 * @param file Logical document being translated
-	 * @param batchItems Full segment batch request items for this logical call
-	 * @param contentLengthForLog Serialized request length for logging
-	 *
-	 * @returns Parsed envelope with every requested segment id and merged usage
-	 */
-	private async translateSegmentBatchCompletingAllIds(
-		file: TranslationFile,
-		batchItems: readonly SegmentBatchRequestItem[],
-		contentLengthForLog: number,
-	) {
-		const translations = new Map<string, string>();
-		let pendingItems = [...batchItems];
-		let aggregatedUsage: ReturnType<typeof extractTranslationLlmUsageFromCompletion> = null;
-		let partialFollowUpRound = 0;
-		const quoteCutRetriedIds = new Set<string>();
-		const batchCallStartTime = Date.now();
-
-		while (pendingItems.length > 0) {
-			const { llmItems, realSegmentIdByOpaqueId } = buildOpaqueSegmentBatchPayload(
-				pendingItems.map(protectStraightQuotesInSegment),
-			);
-			const pendingUserMessage = JSON.stringify(
-				segmentBatchRequestEnvelopeSchema.parse({ items: llmItems }),
-			);
-
-			file.logger.debug(
-				{
-					contentLength: pendingUserMessage.length,
-					estimatedInputTokens: this.estimateInputTokens(pendingUserMessage),
-					model: this.model,
-					systemPromptKind: "segmentBatch",
-					segmentCount: pendingItems.length,
-					...(partialFollowUpRound > 0 ?
-						{
-							partialFollowUpRound,
-							originalSegmentCount: batchItems.length,
-						}
-					:	{}),
-				},
-				partialFollowUpRound > 0 ?
-					"Calling LLM API for missing segment batch items"
-				:	"Calling LLM API for batched prose segments",
-			);
-
-			const { envelope, usage, completionContext } = await this.performSingleSegmentBatchLlmCall(
-				file,
-				pendingItems,
-				pendingUserMessage,
-				contentLengthForLog,
-				partialFollowUpRound,
-			);
-			aggregatedUsage = mergeTranslationLlmUsageSnapshots(aggregatedUsage, usage);
-
-			const remappedItems = remapOpaqueSegmentBatchResponseItems(
-				envelope.items,
-				realSegmentIdByOpaqueId,
-			);
-
-			for (const item of remappedItems) {
-				const pendingItem = pendingItems.find((pending) => pending.segmentId === item.segmentId);
-
-				if (pendingItem) {
-					translations.set(
-						item.segmentId,
-						restoreStraightQuotes(pendingItem.source, item.translated),
-					);
-				}
-			}
-
-			const quoteCutIds = this.dropSegmentsCutAtStraightQuote(
-				file,
-				pendingItems,
-				translations,
-				quoteCutRetriedIds,
-			);
-
-			const stillMissing = batchItems.filter((item) => !translations.has(item.segmentId));
-
-			if (stillMissing.length === 0) {
-				file.logger.debug(
-					{
-						model: this.model,
-						durationMs: Date.now() - batchCallStartTime,
-						inputTokens: aggregatedUsage?.promptTokens,
-						outputTokens: aggregatedUsage?.completionTokens,
-						totalTokens: aggregatedUsage?.totalTokens,
-						costUsd: aggregatedUsage?.costUsd,
-						segmentCount: batchItems.length,
-						partialFollowUpRounds: partialFollowUpRound,
-					},
-					"LLM segment batch call successful",
-				);
-
-				return {
-					envelope: {
-						items: batchItems.map((item) => ({
-							segmentId: item.segmentId,
-							translated: translations.get(item.segmentId) ?? "",
-						})),
-					},
-					usage: aggregatedUsage,
-				};
-			}
-
-			const idMismatch = analyzeSegmentBatchIdMismatch(pendingItems, remappedItems);
-			const onlyQuoteCutRetries =
-				quoteCutIds.length > 0 &&
-				idMismatch.extraIds.length === 0 &&
-				idMismatch.duplicateResponseIds.length === 0;
-
-			if (!isPartialSegmentBatchRetryEligible(idMismatch) && !onlyQuoteCutRetries) {
-				this.throwSegmentBatchIdMismatchError(
-					file,
-					batchItems.length,
-					idMismatch,
-					completionContext,
-				);
-			}
-
-			if (partialFollowUpRound >= SEGMENT_BATCH_MAX_PARTIAL_FOLLOW_UP_ROUNDS) {
-				const receivedItems = batchItems
-					.filter((item) => translations.has(item.segmentId))
-					.map((item) => ({ segmentId: item.segmentId }));
-
-				this.throwSegmentBatchIdMismatchError(
-					file,
-					batchItems.length,
-					analyzeSegmentBatchIdMismatch(batchItems, receivedItems),
-					completionContext,
-				);
-			}
-
-			file.logger.info(
-				{
-					originalSegmentCount: batchItems.length,
-					pendingSegmentCount: stillMissing.length,
-					partialFollowUpRound: partialFollowUpRound + 1,
-					missingIds: stillMissing.map((item) => item.segmentId),
-				},
-				"Retrying segment batch with missing ids only",
-			);
-
-			pendingItems = stillMissing;
-			partialFollowUpRound += 1;
-		}
-
-		throw new ApplicationError(
-			"Segment batch translation produced no items",
-			ErrorCode.TranslationFailed,
-			`${TranslationLlmClient.name}.${this.translateSegmentBatchCompletingAllIds.name}`,
-			{ model: this.model, segmentCount: batchItems.length },
-		);
-	}
-
-	/**
-	 * Removes translations that look cut at a straight double quote so the partial follow-up
-	 * requests them again.
-	 *
-	 * Each segment is requested again at most once. When the retry still looks cut, the
-	 * translation is kept and a warning is logged, so one stubborn segment cannot fail the batch.
-	 *
-	 * @param file Logical document being translated
-	 * @param pendingItems Segment batch items sent in the current round
-	 * @param translations Translated text keyed by real segment id; cut entries are deleted
-	 * @param quoteCutRetriedIds Segment ids already requested again for this reason; updated in place
-	 *
-	 * @returns Segment ids removed for a retry in this round
-	 */
-	private dropSegmentsCutAtStraightQuote(
-		file: TranslationFile,
-		pendingItems: readonly SegmentBatchRequestItem[],
-		translations: Map<string, string>,
-		quoteCutRetriedIds: Set<string>,
-	) {
-		const suspectedIds = findSegmentIdsCutAtStraightQuote(pendingItems, translations);
-		const retryIds = suspectedIds.filter((segmentId) => !quoteCutRetriedIds.has(segmentId));
-		const keptIds = suspectedIds.filter((segmentId) => quoteCutRetriedIds.has(segmentId));
-
-		for (const segmentId of retryIds) {
-			translations.delete(segmentId);
-			quoteCutRetriedIds.add(segmentId);
-		}
-
-		if (retryIds.length > 0) {
-			file.logger.warn(
-				{ model: this.model, segmentIds: retryIds },
-				"Segment translations look cut at a straight double quote; requesting them again",
-			);
-		}
-
-		if (keptIds.length > 0) {
-			file.logger.warn(
-				{ model: this.model, segmentIds: keptIds },
-				"Segment translations still look cut at a straight double quote after a retry; keeping them",
-			);
-		}
-
-		return retryIds;
 	}
 
 	/**
@@ -772,8 +559,6 @@ export class TranslationLlmClient {
 	 * @param file Logical document being translated
 	 * @param batchItems Segment batch items for this provider call
 	 * @param userMessage Serialized request envelope
-	 * @param contentLengthForLog Original full-batch content length for error metadata
-	 * @param partialFollowUpRound Zero-based count of prior partial batch follow-up rounds
 	 *
 	 * @returns Parsed response envelope, usage snapshot, and completion log context
 	 */
@@ -781,10 +566,20 @@ export class TranslationLlmClient {
 		file: TranslationFile,
 		batchItems: readonly SegmentBatchRequestItem[],
 		userMessage: string,
-		contentLengthForLog: number,
-		partialFollowUpRound = 0,
 	) {
 		const attemptStartTime = Date.now();
+		const operation = `${TranslationLlmClient.name}.${this.callLanguageModelSegmentBatch.name}`;
+
+		file.logger.debug(
+			{
+				contentLength: userMessage.length,
+				estimatedInputTokens: this.estimateInputTokens(userMessage),
+				model: this.model,
+				systemPromptKind: "segmentBatch",
+				segmentCount: batchItems.length,
+			},
+			"Calling LLM API for batched prose segments",
+		);
 
 		const completion = await this.createChatCompletion(
 			this.getLLMCompletionParams(
@@ -803,16 +598,17 @@ export class TranslationLlmClient {
 			throw new ApplicationError(
 				"No content returned from language model for segment batch",
 				ErrorCode.NoContent,
-				`${TranslationLlmClient.name}.${this.callLanguageModelSegmentBatch.name}`,
-				{ model: this.model, contentLength: contentLengthForLog },
+				operation,
+				{ model: this.model, contentLength: userMessage.length },
 			);
 		}
 
 		if (completionContext.finishReason === "length") {
 			const truncationMetadata = {
 				model: this.model,
-				contentLength: contentLengthForLog,
+				contentLength: userMessage.length,
 				segmentCount: batchItems.length,
+				llmOutputFailure: LLM_OUTPUT_FAILURES.truncated,
 				...completionContext,
 			};
 
@@ -824,21 +620,17 @@ export class TranslationLlmClient {
 			throw new ApplicationError(
 				"Language model response ended at max completion tokens (truncated output)",
 				ErrorCode.TranslationFailed,
-				`${TranslationLlmClient.name}.${this.callLanguageModelSegmentBatch.name}`,
+				operation,
 				truncationMetadata,
 			);
 		}
 
-		rejectProviderFinishReasonErrors(
-			completionContext.finishReason,
-			`${TranslationLlmClient.name}.${this.callLanguageModelSegmentBatch.name}`,
-			{
-				model: this.model,
-				contentLength: contentLengthForLog,
-				segmentCount: batchItems.length,
-				...completionContext,
-			},
-		);
+		rejectProviderFinishReasonErrors(completionContext.finishReason, operation, {
+			model: this.model,
+			contentLength: userMessage.length,
+			segmentCount: batchItems.length,
+			...completionContext,
+		});
 
 		let parsedEnvelope: ReturnType<typeof segmentBatchTranslationEnvelopeSchema.safeParse>;
 
@@ -851,6 +643,7 @@ export class TranslationLlmClient {
 					segmentCount: batchItems.length,
 					parseError: error.message,
 					rawJsonLength: rawJson.length,
+					llmOutputFailure: LLM_OUTPUT_FAILURES.structuredOutput,
 					...completionContext,
 				};
 
@@ -859,7 +652,7 @@ export class TranslationLlmClient {
 				throw new ApplicationError(
 					"Segment batch response was not valid JSON",
 					ErrorCode.TranslationFailed,
-					`${TranslationLlmClient.name}.${this.callLanguageModelSegmentBatch.name}`,
+					operation,
 					invalidJsonMetadata,
 				);
 			}
@@ -872,6 +665,7 @@ export class TranslationLlmClient {
 				model: this.model,
 				segmentCount: batchItems.length,
 				issues: parsedEnvelope.error.issues,
+				llmOutputFailure: LLM_OUTPUT_FAILURES.structuredOutput,
 				...completionContext,
 			};
 
@@ -880,26 +674,24 @@ export class TranslationLlmClient {
 			throw new ApplicationError(
 				"Segment batch response failed schema validation",
 				ErrorCode.TranslationFailed,
-				`${TranslationLlmClient.name}.${this.callLanguageModelSegmentBatch.name}`,
+				operation,
 				schemaFailureMetadata,
 			);
 		}
 
 		const usage = extractTranslationLlmUsageFromCompletion(completion.usage);
-		const subCallDurationMs = Date.now() - attemptStartTime;
 
 		file.logger.debug(
 			{
 				completionId: completion.id,
 				model: this.model,
-				durationMs: subCallDurationMs,
+				durationMs: Date.now() - attemptStartTime,
 				finishReason: completionContext.finishReason,
 				inputTokens: usage?.promptTokens,
 				outputTokens: usage?.completionTokens,
 				totalTokens: usage?.totalTokens,
 				costUsd: usage?.costUsd,
 				segmentCount: batchItems.length,
-				...(partialFollowUpRound > 0 ? { partialFollowUpRound } : {}),
 			},
 			"LLM segment batch sub-call successful",
 		);
@@ -912,52 +704,17 @@ export class TranslationLlmClient {
 	}
 
 	/**
-	 * Logs and throws a segment batch id mismatch after diagnostics are computed.
+	 * Aborts `p-retry` when the model output is unusable.
 	 *
-	 * @param file Logical document being translated
-	 * @param segmentCount Original batch segment count for metadata
-	 * @param idMismatch Request vs response id diff
-	 * @param completionContext Token and finish-reason fields from the provider
+	 * Truncation and malformed or schema-invalid JSON are not fixed by repeating the same
+	 * payload; `SegmentBatchTranslator` splits the batch instead.
+	 *
+	 * @param error Caught rejection from a segment batch attempt
+	 *
+	 * @throws {AbortError} When {@link getLlmOutputFailure} finds a failure kind
 	 */
-	private throwSegmentBatchIdMismatchError(
-		file: TranslationFile,
-		segmentCount: number,
-		idMismatch: ReturnType<typeof analyzeSegmentBatchIdMismatch>,
-		completionContext: ReturnType<TranslationLlmClient["buildSegmentBatchCompletionLogContext"]>,
-	) {
-		const idMismatchMetadata = {
-			model: this.model,
-			segmentCount,
-			segmentBatchIdMismatch: idMismatch,
-			recoveryOptions: [...SEGMENT_BATCH_ID_MISMATCH_RECOVERY_OPTIONS],
-			...completionContext,
-		};
-
-		file.logger.warn(
-			idMismatchMetadata,
-			"Segment batch response ids do not match requested segments",
-		);
-
-		throw new ApplicationError(
-			"Segment batch response ids do not match requested segments",
-			ErrorCode.TranslationFailed,
-			`${TranslationLlmClient.name}.${this.callLanguageModelSegmentBatch.name}`,
-			idMismatchMetadata,
-		);
-	}
-
-	/**
-	 * Aborts `p-retry` when the caller recovers via segment batch splitting.
-	 *
-	 * Truncation, id mismatches, and malformed or schema-invalid JSON are not fixed by
-	 * repeating the same payload; the translator splits the batch instead.
-	 *
-	 * @param error Caught rejection from segment batch translation
-	 *
-	 * @throws {AbortError} When {@link isSegmentBatchSplittableError} is true
-	 */
-	private abortRetryWhenSegmentBatchSplittable(error: unknown): void {
-		if (!isSegmentBatchSplittableError(error)) {
+	private abortRetryOnLlmOutputFailure(error: unknown): void {
+		if (getLlmOutputFailure(error) === undefined) {
 			return;
 		}
 
