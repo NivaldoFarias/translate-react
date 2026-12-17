@@ -214,16 +214,26 @@ describe("SegmentBatchTranslator", () => {
 			expect(translations.size).toBe(2);
 		});
 
-		test("stops after one call when LLM credit is exhausted", () => {
-			const creditError = createOpenAIApiErrorFixture({
-				status: StatusCodes.FORBIDDEN,
-				error: { message: "Key limit exceeded (total limit)" },
-			});
-			const { transport } = createFakeTransport(creditError);
+		test.each([
+			["the key limit is spent", StatusCodes.FORBIDDEN, "Key limit exceeded (total limit)"],
+			[
+				"the daily free-model quota is spent",
+				StatusCodes.TOO_MANY_REQUESTS,
+				"Rate limit exceeded: free-models-per-day.",
+			],
+			["the API key is rejected", StatusCodes.UNAUTHORIZED, "No auth credentials found"],
+		])("skips the per-item retry when %s", async (_name, status, message) => {
+			const runFatalError = createOpenAIApiErrorFixture({ status, error: { message } });
+			const { transport, requests } = createFakeTransport(runFatalError);
 			const translator = new SegmentBatchTranslator(transport);
 			const file = createTranslationFileFixture();
 
-			expect(translator.translate(file, [ALPHA, BETA], recordUsage)).rejects.toBe(creditError);
+			const outcome = await translator
+				.translate(file, [ALPHA, BETA], recordUsage)
+				.catch((error: unknown) => error);
+
+			expect(outcome).toBe(runFatalError);
+			expect(requests).toHaveLength(1);
 		});
 
 		test("throws an id-mismatch failure when a segment is still missing after every follow-up round", async () => {

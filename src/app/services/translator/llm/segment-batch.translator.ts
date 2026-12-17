@@ -6,7 +6,7 @@ import type {
 
 import type { TranslationLlmUsageSnapshot } from "./translation-llm.usage";
 
-import { isLlmCreditExhaustedError } from "@/app/utils/llm-rate-limit.util";
+import { isRunFatalLlmError } from "@/app/utils/llm-rate-limit.util";
 import {
 	ApplicationError,
 	ErrorCode,
@@ -183,7 +183,7 @@ export class SegmentBatchTranslator {
 		try {
 			return await this.translateSplittingOnFailure(file, items, recordUsage);
 		} catch (error) {
-			if (isLlmCreditExhaustedError(error)) throw error;
+			if (isRunFatalLlmError(error)) throw error;
 
 			file.logger.warn(
 				{
