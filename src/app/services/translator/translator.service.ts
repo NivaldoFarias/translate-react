@@ -11,18 +11,14 @@ import type {
 	OpenRouterModelLimitsService,
 } from "@/app/services/openrouter/";
 
-import type {
-	TranslationLlmUsageSnapshot,
-	TranslationLlmUsageTotals,
-} from "./llm/translation-llm.usage";
+import type { BodyTranslationResult, TranslationPath } from "./body-translation.types";
+import type { TranslationLlmUsageTotals } from "./llm/translation-llm.usage";
 import type { InlineGroupSegment } from "./markdown/segments/inline-groups.util";
 import type {
 	BodySegmentExtractionResult,
 	SegmentTranslationMap,
 	TranslatableSegment,
 } from "./markdown/segments/types";
-import type { TranslationAttemptContext } from "./pipeline/translation-attempt.context";
-import type { TranslationFileContext, TranslationPath } from "./translation-file-context";
 import type { FrontmatterBatchFieldKey } from "./translator-frontmatter-batch.schema";
 import type { SegmentBatchRequestItem } from "./translator-segment-batch.schema";
 import type { ReviewerValidationNotice } from "./validation/validation.types";
@@ -35,19 +31,14 @@ import {
 	maskLargeVerbatimFencedCodeBlocks,
 	restoreMaskedVerbatimFences,
 } from "@/app/utils/";
-import { isLlmCreditExhaustedError } from "@/app/utils/llm-rate-limit.util";
-import {
-	ApplicationError,
-	ErrorCode,
-	getSegmentBatchSplitReason,
-	isSegmentBatchSplittableError,
-} from "@/shared/errors/";
+import { ApplicationError, ErrorCode } from "@/shared/errors/";
 
 import { ChunksManager } from "./chunking";
 import { SYSTEM_PROMPT_TOKEN_RESERVE } from "./chunking/chunking.constants";
 import { LegacyBodyTranslationService } from "./legacy";
+import { LlmUsageMeter } from "./llm-usage-meter";
+import { SegmentBatchTranslator } from "./llm/segment-batch.translator";
 import { TranslationLlmClient } from "./llm/translation-llm.client";
-import { mergeTranslationLlmUsage } from "./llm/translation-llm.usage";
 import { TranslationPromptBuilder } from "./llm/translation-prompt.builder";
 import { stripSpuriousOuterMarkdownFencesWhenSourceHadNoFences } from "./markdown/artifacts";
 import {
@@ -66,10 +57,7 @@ import {
 	packSegmentsIntoBatches,
 	reinsertSegments,
 	restoreInlineGroup,
-	splitSegmentBatchInHalf,
 } from "./markdown/segments";
-import { emptyTranslationAttemptContext } from "./pipeline/translation-attempt.context";
-import { TranslationPipelineManager } from "./pipeline/translation-pipeline.manager";
 import {
 	applyMechanicalTranslationRepairs,
 	cleanupFullBodyTranslation,
@@ -77,17 +65,17 @@ import {
 	sanitizeSegmentTranslation,
 } from "./postprocess/translation-output-cleanup";
 import { TranslationFile } from "./translation-file";
-import { createTranslationFileContext } from "./translation-file-context";
 import { isSegmentTranslationLegacyFallbackEligible } from "./translator-error.helpers";
 import { SEGMENT_BATCH_MAX_ITEMS_PER_BATCH } from "./translator.constants";
 import { PostTranslationValidationService } from "./validation/post-translation-validation.service";
 import { TranslationLanguageCheck } from "./validation/translation-language-check";
+import { partitionPostTranslationValidationIssues } from "./validation/validation-outcome.util";
 
 export * from "./translation-file";
 export * from "./llm/translation-system-prompt.types";
 export * from "./validation/validation.types";
 export * from "./llm/translation-llm.usage";
-export * from "./translation-file-context";
+export * from "./body-translation.types";
 
 /** Result from translating a file */
 export interface TranslationResult {
@@ -179,7 +167,6 @@ export class TranslatorService {
 
 	public readonly managers: {
 		chunks: ChunksManager;
-		pipeline: TranslationPipelineManager;
 		validation: PostTranslationValidationService;
 		languageCheck: TranslationLanguageCheck;
 	};
@@ -188,6 +175,9 @@ export class TranslatorService {
 
 	/** OpenAI chat completion transport with retries and rate limiting */
 	private readonly llmClient: TranslationLlmClient;
+
+	/** Segment batch translation with split, follow-up, and per-segment recovery */
+	private readonly segmentBatchTranslator: SegmentBatchTranslator;
 
 	/** Full-document and chunked markdown body translation fallback */
 	private readonly legacyBodyTranslation: LegacyBodyTranslationService;
@@ -212,7 +202,6 @@ export class TranslatorService {
 		this.openRouterModelLimitsService = dependencies.openRouterModelLimitsService;
 		this.managers = {
 			chunks: new ChunksManager(this.model),
-			pipeline: new TranslationPipelineManager(),
 			validation: new PostTranslationValidationService({
 				getTranslationGuidelines: () => this.translationGuidelines,
 				localeGuards: this.services.locale.definitions.validationGuards,
@@ -237,6 +226,7 @@ export class TranslatorService {
 					this.resolveDocumentSourceLanguage(fullMarkdown),
 				getTranslationGuidelines: () => this.translationGuidelines,
 			});
+		this.segmentBatchTranslator = new SegmentBatchTranslator(this.llmClient);
 		this.legacyBodyTranslation =
 			dependencies.legacyBodyTranslation ??
 			new LegacyBodyTranslationService({
@@ -422,7 +412,7 @@ export class TranslatorService {
 		}
 
 		const translationStartTime = Date.now();
-		const fileContext = createTranslationFileContext();
+		const usageMeter = new LlmUsageMeter();
 
 		const verbatimMask =
 			env.MASK_VERBATIM_LARGE_FENCES ?
@@ -481,72 +471,82 @@ export class TranslatorService {
 		const sourceBodyForArtifacts =
 			fileBodySplit.rest.length > 0 ? fileBodySplit.rest : file.content;
 
-		const initialAttemptContext = emptyTranslationAttemptContext();
+		const bodyResult = await this.translateMarkdownBody(
+			segmentBodyWorkFile,
+			legacyBodyWorkFile,
+			usageMeter,
+		);
+		let translatedContent = bodyResult.text;
 
-		const pipelineResult = await this.managers.pipeline.translateWithValidation({
-			file,
-			translateBody: (attemptContext) =>
-				this.translateMarkdownBody(
-					segmentBodyWorkFile,
-					legacyBodyWorkFile,
-					attemptContext,
-					fileContext,
-				),
-			initialAttemptContext,
-			finalizeTranslation: async (bodyTranslation) => {
-				let finalized = bodyTranslation;
+		if (verbatimMask && verbatimMask.replacements.length > 0) {
+			translatedContent = restoreMaskedVerbatimFences(translatedContent, verbatimMask.replacements);
+		}
 
-				if (verbatimMask && verbatimMask.replacements.length > 0) {
-					finalized = restoreMaskedVerbatimFences(finalized, verbatimMask.replacements);
-				}
+		translatedContent = stripSpuriousOuterMarkdownFencesWhenSourceHadNoFences(
+			sourceBodyForArtifacts,
+			translatedContent,
+			file.logger,
+		);
 
-				finalized = stripSpuriousOuterMarkdownFencesWhenSourceHadNoFences(
-					sourceBodyForArtifacts,
-					finalized,
-					file.logger,
-				);
+		if (preservedYamlBlock) {
+			const frontmatterParts = extractFrontmatterParts(preservedYamlBlock);
+			const mergedBlock =
+				frontmatterParts ?
+					buildFrontmatterBlock(
+						frontmatterParts.bom,
+						await this.translateFrontmatterStringFields(frontmatterParts.inner, file, usageMeter),
+					)
+				:	preservedYamlBlock;
 
-				if (preservedYamlBlock) {
-					const frontmatterParts = extractFrontmatterParts(preservedYamlBlock);
-					const mergedBlock =
-						frontmatterParts ?
-							buildFrontmatterBlock(
-								frontmatterParts.bom,
-								await this.translateFrontmatterStringFields(
-									frontmatterParts.inner,
-									file,
-									fileContext,
-								),
-							)
-						:	preservedYamlBlock;
+			translatedContent = mergePreservedYamlFrontmatter(
+				mergedBlock,
+				translatedContent,
+				translationPayload,
+			);
+		}
 
-					finalized = mergePreservedYamlFrontmatter(mergedBlock, finalized, translationPayload);
-				}
-
-				return applyMechanicalTranslationRepairs(finalized, {
-					mdnLocaleSlug: resolveMdnLocaleSlug(this.services.locale.languageCode),
-					localeRepairs: resolveLocaleMechanicalRepairs(this.services.locale.languageCode),
-				});
-			},
-			collectIssues: (content) =>
-				this.managers.validation.collectPostTranslationValidationIssues(file, content),
-			createFailedError: (content, issues) =>
-				this.managers.validation.createValidationFailedError(file, content, issues),
+		translatedContent = applyMechanicalTranslationRepairs(translatedContent, {
+			mdnLocaleSlug: resolveMdnLocaleSlug(this.services.locale.languageCode),
+			localeRepairs: resolveLocaleMechanicalRepairs(this.services.locale.languageCode),
 		});
+
+		const validationIssues = this.managers.validation.collectPostTranslationValidationIssues(
+			file,
+			translatedContent,
+		);
+		const { blocking, advisory: reviewerNotices } =
+			partitionPostTranslationValidationIssues(validationIssues);
+
+		file.logger.debug(
+			{
+				blockingGuardIds: blocking.map((issue) => issue.guardId),
+				advisoryGuardIds: reviewerNotices.map((notice) => notice.guardId),
+				validationIssues,
+			},
+			"Post-translation validation partitioned",
+		);
+
+		if (blocking.length > 0) {
+			throw this.managers.validation.createValidationFailedError(
+				file,
+				translatedContent,
+				validationIssues,
+			);
+		}
 
 		const translationDuration = Date.now() - translationStartTime;
 
-		this.managers.validation.recordSoftValidationWarnings(file, pipelineResult.content);
+		this.managers.validation.recordSoftValidationWarnings(file, translatedContent);
 
-		const advisoryGuardCount = pipelineResult.reviewerNotices.length;
+		const advisoryGuardCount = reviewerNotices.length;
 
 		if (advisoryGuardCount > 0) {
 			file.logger.warn(
-				{ guardIds: pipelineResult.reviewerNotices.map((notice) => notice.guardId) },
+				{ guardIds: reviewerNotices.map((notice) => notice.guardId) },
 				"Translation completed with advisory validation notices",
 			);
 			file.logger.debug(
-				{ reviewerNotices: pipelineResult.reviewerNotices },
+				{ reviewerNotices: reviewerNotices },
 				"Advisory validation hints for maintainers",
 			);
 		}
@@ -555,35 +555,22 @@ export class TranslatorService {
 			{
 				filename: file.filename,
 				originalLength: file.content.length,
-				translatedLength: pipelineResult.content.length,
+				translatedLength: translatedContent.length,
 				durationMs: translationDuration,
-				sizeRatio: (pipelineResult.content.length / file.content.length).toFixed(2),
+				sizeRatio: (translatedContent.length / file.content.length).toFixed(2),
 				advisoryGuardCount,
-				translationPath: fileContext.translationPath,
-				llmUsage: fileContext.llmUsage,
+				translationPath: bodyResult.path,
+				llmUsage: usageMeter.totals,
 			},
 			"Translation completed successfully",
 		);
 
 		return {
-			content: cleanupTranslatedContent(pipelineResult.content, file),
-			reviewerNotices: pipelineResult.reviewerNotices,
-			llmUsage: fileContext.llmUsage,
-			translationPath: fileContext.translationPath,
+			content: cleanupTranslatedContent(translatedContent, file),
+			reviewerNotices,
+			llmUsage: usageMeter.totals,
+			translationPath: bodyResult.path,
 		};
-	}
-
-	/**
-	 * Adds one completion's usage into the per-file accumulator for {@link translateContent}.
-	 *
-	 * @param fileContext Per-call translation state for the active file
-	 * @param usage Token and cost snapshot from an LLM call, if reported
-	 */
-	private recordLlmUsage(
-		fileContext: TranslationFileContext,
-		usage: TranslationLlmUsageSnapshot | null,
-	): void {
-		fileContext.llmUsage = mergeTranslationLlmUsage(fileContext.llmUsage, usage);
 	}
 
 	/**
@@ -591,14 +578,14 @@ export class TranslatorService {
 	 *
 	 * @param innerYaml The inner YAML of the frontmatter document
 	 * @param file The file instance for logger context
-	 * @param fileContext Per-call translation state for the active file
+	 * @param usageMeter Accumulator for LLM usage across the active file
 	 *
 	 * @returns The translated YAML frontmatter document
 	 */
 	private async translateFrontmatterStringFields(
 		innerYaml: string,
 		file: TranslationFile,
-		fileContext: TranslationFileContext,
+		usageMeter: LlmUsageMeter,
 	) {
 		let doc;
 
@@ -643,7 +630,7 @@ export class TranslatorService {
 			file,
 			batchItems,
 		);
-		this.recordLlmUsage(fileContext, usage);
+		usageMeter.record(usage);
 		const translatedByKey = new Map(
 			envelope.items.map((item) => [item.fieldKey, item.translated] as const),
 		);
@@ -692,17 +679,15 @@ export class TranslatorService {
 	 *
 	 * @param segmentBodyWorkFile Work file whose `content` is the unmasked markdown body (frontmatter already split off)
 	 * @param legacyBodyWorkFile Work file whose `content` is the body for full-body fallback (masked when verbatim masking is on)
-	 * @param attemptContext Reserved per-attempt metadata for the system prompt (currently empty)
-	 * @param fileContext Per-call translation state for the active file
+	 * @param usageMeter Accumulator for LLM usage across the active file
 	 *
-	 * @returns Translated markdown body before frontmatter merge
+	 * @returns Translated markdown body before frontmatter merge, with the path that produced it
 	 */
 	private async translateMarkdownBody(
 		segmentBodyWorkFile: TranslationFile,
 		legacyBodyWorkFile: TranslationFile,
-		attemptContext: TranslationAttemptContext = emptyTranslationAttemptContext(),
-		fileContext: TranslationFileContext,
-	) {
+		usageMeter: LlmUsageMeter,
+	): Promise<BodyTranslationResult> {
 		const extraction = extractTranslatableBodySegments(segmentBodyWorkFile.content);
 
 		if (!isSegmentTranslationEligible(extraction.parseWarnings)) {
@@ -710,18 +695,13 @@ export class TranslatorService {
 				{ parseWarnings: extraction.parseWarnings, path: segmentBodyWorkFile.path },
 				"Segment extraction unsafe; falling back to full-body translation",
 			);
-			return this.legacyBodyTranslation.translateMarkdownBodyLegacy(
-				legacyBodyWorkFile,
-				attemptContext,
-				fileContext,
-			);
+			return this.legacyBodyTranslation.translateMarkdownBodyLegacy(legacyBodyWorkFile, usageMeter);
 		}
 
 		const translatableSegments = filterTranslatableSegments(extraction.segments, true);
 
 		if (translatableSegments.length === 0) {
-			fileContext.translationPath = "segment-noop";
-			return segmentBodyWorkFile.content;
+			return { text: segmentBodyWorkFile.content, path: "segment-noop" };
 		}
 
 		const translatableCharCount = translatableSegments.reduce(
@@ -746,11 +726,9 @@ export class TranslatorService {
 				segmentBodyWorkFile,
 				translatableSegments,
 				extraction,
-				attemptContext,
-				fileContext,
+				usageMeter,
 			);
-			fileContext.translationPath = "segment";
-			return translated;
+			return { text: translated, path: "segment" };
 		} catch (error) {
 			if (!isSegmentTranslationLegacyFallbackEligible(error)) {
 				throw error;
@@ -763,22 +741,21 @@ export class TranslatorService {
 				},
 				"Segment batch translation failed; falling back to full-body translation",
 			);
-			return this.legacyBodyTranslation.translateMarkdownBodyLegacy(
-				legacyBodyWorkFile,
-				attemptContext,
-				fileContext,
-			);
+			return this.legacyBodyTranslation.translateMarkdownBodyLegacy(legacyBodyWorkFile, usageMeter);
 		}
 	}
 
 	/**
 	 * Translates body prose segments in token-budgeted batches and reinserts by source offsets.
 	 *
+	 * All batches are dispatched together: the LLM client queue enforces `MAX_LLM_CONCURRENCY` and
+	 * `LLM_MAX_REQUESTS_PER_MINUTE`. Every batch settles before the first rejection (in batch
+	 * order) is rethrown, so no rejection goes unhandled and usage from finished calls is recorded.
+	 *
 	 * @param file Work file whose `content` is the markdown body
 	 * @param translatableSegments Translate- and policy-kind segments to send to the LLM
 	 * @param extraction Full body extraction including policy segments for reinsert ordering
-	 * @param attemptContext Reserved per-attempt metadata for the system prompt (currently empty)
-	 * @param fileContext Per-call translation state for the active file
+	 * @param usageMeter Accumulator for LLM usage across the active file
 	 *
 	 * @returns Translated markdown body before frontmatter merge
 	 */
@@ -786,8 +763,7 @@ export class TranslatorService {
 		file: TranslationFile,
 		translatableSegments: readonly TranslatableSegment[],
 		extraction: BodySegmentExtractionResult,
-		attemptContext: TranslationAttemptContext,
-		fileContext: TranslationFileContext,
+		usageMeter: LlmUsageMeter,
 	) {
 		const tokenBudget = this.managers.chunks.getMarkdownChunkSplitterTokenBudget();
 		const responseTokenBudget = this.managers.chunks.getSegmentBatchResponseTokenBudget();
@@ -807,132 +783,93 @@ export class TranslatorService {
 			[...translatableSegments, ...groups].map((segment) => [segment.id, segment]),
 		);
 
-		for (const batch of batches) {
-			try {
-				const batchTranslations = await this.translateSegmentBatchItems(
-					file,
-					batch,
-					attemptContext,
-					segmentById,
-					fileContext,
-				);
-				Object.assign(translations, batchTranslations);
-			} catch (error) {
-				if (isLlmCreditExhaustedError(error)) throw error;
+		const settledBatches = await Promise.allSettled(
+			batches.map((batch) => this.translateSegmentBatchItems(file, batch, segmentById, usageMeter)),
+		);
 
-				file.logger.warn(
-					{
-						path: file.path,
-						segmentCount: batch.length,
-						error: error instanceof Error ? error.message : String(error),
-					},
-					"Segment batch failed after split retries; retrying items individually",
-				);
+		for (const settled of settledBatches) {
+			if (settled.status === "rejected") throw settled.reason;
 
-				for (const item of batch) {
-					const itemTranslations = await this.translateSegmentBatchItems(
-						file,
-						[item],
-						attemptContext,
-						segmentById,
-						fileContext,
-					);
-					Object.assign(translations, itemTranslations);
-				}
-			}
+			Object.assign(translations, settled.value);
 		}
 
 		return reinsertSegments(file.content, translations, [...extraction.segments, ...groups]);
 	}
 
 	/**
-	 * Translates one segment batch, splitting in half when completion tokens truncate output.
+	 * Translates one segment batch, then cleans each translation and restores inline groups.
+	 *
+	 * Inline groups whose tagged translation cannot be restored are translated again as their
+	 * separate pieces.
 	 *
 	 * @param file Work file for logging and prompt context
 	 * @param batchItems Segment batch request items
-	 * @param attemptContext Reserved per-attempt metadata for the system prompt (currently empty)
 	 * @param segmentById Lookup map for segment metadata used during snippet sanitization
-	 * @param fileContext Per-call translation state for the active file
+	 * @param usageMeter Accumulator for LLM usage across the active file
 	 *
 	 * @returns Map of segment id to cleaned translated text
 	 */
 	private async translateSegmentBatchItems(
 		file: TranslationFile,
 		batchItems: readonly SegmentBatchRequestItem[],
-		attemptContext: TranslationAttemptContext,
 		segmentById: ReadonlyMap<string, TranslatableSegment>,
-		fileContext: TranslationFileContext,
+		usageMeter: LlmUsageMeter,
 	): Promise<SegmentTranslationMap> {
-		try {
-			const { envelope, usage } = await this.llmClient.callLanguageModelSegmentBatch(
-				file,
-				batchItems,
-				attemptContext,
+		const translatedById = await this.segmentBatchTranslator.translate(
+			file,
+			batchItems,
+			(usage) => {
+				usageMeter.record(usage);
+			},
+		);
+
+		const translations: Record<string, string> = {};
+		const rejectedGroups: InlineGroupSegment[] = [];
+
+		for (const [segmentId, translated] of translatedById) {
+			const batchItem = batchItems.find((candidate) => candidate.segmentId === segmentId);
+			const segment = segmentById.get(segmentId);
+			const snippetFile = new TranslationFile(
+				translated,
+				`${file.filename}#${segmentId}`,
+				file.path,
+				file.sha,
+				file.logger,
+				file.documentSourceLanguage,
 			);
-			this.recordLlmUsage(fileContext, usage);
+			const sanitized = sanitizeSegmentTranslation(
+				translated,
+				segment?.sourceText ?? batchItem?.source ?? translated,
+				segment?.path ?? "",
+				snippetFile,
+			);
 
-			const translations: Record<string, string> = {};
-			const rejectedGroups: InlineGroupSegment[] = [];
-
-			for (const item of envelope.items) {
-				const batchItem = batchItems.find((candidate) => candidate.segmentId === item.segmentId);
-				const segment = segmentById.get(item.segmentId);
-				const snippetFile = new TranslationFile(
-					item.translated,
-					`${file.filename}#${item.segmentId}`,
-					file.path,
-					file.sha,
-					file.logger,
-					file.documentSourceLanguage,
-				);
-				const sanitized = sanitizeSegmentTranslation(
-					item.translated,
-					segment?.sourceText ?? batchItem?.source ?? item.translated,
-					segment?.path ?? "",
-					snippetFile,
-				);
-
-				if (!segment || !isInlineGroupSegment(segment)) {
-					translations[item.segmentId] = sanitized;
-					continue;
-				}
-
-				const restored = restoreInlineGroup(sanitized, segment);
-
-				if (restored === null) {
-					file.logger.debug(
-						{ segmentId: segment.id, source: segment.sourceText, translated: sanitized },
-						"Inline group translation rejected",
-					);
-					rejectedGroups.push(segment);
-				} else {
-					translations[item.segmentId] = restored;
-				}
+			if (!segment || !isInlineGroupSegment(segment)) {
+				translations[segmentId] = sanitized;
+				continue;
 			}
 
-			const splitTranslations = await this.translateRejectedInlineGroups(
-				file,
-				rejectedGroups,
-				attemptContext,
-				segmentById,
-				fileContext,
-			);
+			const restored = restoreInlineGroup(sanitized, segment);
 
-			return { ...translations, ...splitTranslations };
-		} catch (error) {
-			if (!this.shouldSplitSegmentBatchOnError(batchItems, error)) {
-				throw error;
+			if (restored === null) {
+				file.logger.debug(
+					{ segmentId: segment.id, source: segment.sourceText, translated: sanitized },
+					"Inline group translation rejected",
+				);
+				rejectedGroups.push(segment);
+			} else {
+				translations[segmentId] = restored;
 			}
-
-			return this.recoverSegmentBatchViaSplit(
-				error,
-				file,
-				batchItems,
-				attemptContext,
-				segmentById,
-				fileContext,
-			);
 		}
+
+		const splitTranslations = await this.translateRejectedInlineGroups(
+			file,
+			rejectedGroups,
+			segmentById,
+			usageMeter,
+		);
+
+		return { ...translations, ...splitTranslations };
 	}
 
 	/**
@@ -940,18 +877,16 @@ export class TranslatorService {
 	 *
 	 * @param file Work file for logging and prompt context
 	 * @param groups Rejected groups from one batch
-	 * @param attemptContext Reserved per-attempt metadata for the system prompt (currently empty)
 	 * @param segmentById Lookup map for segment metadata used during snippet sanitization
-	 * @param fileContext Per-call translation state for the active file
+	 * @param usageMeter Accumulator for LLM usage across the active file
 	 *
 	 * @returns Map of piece segment id to cleaned translated text
 	 */
 	private async translateRejectedInlineGroups(
 		file: TranslationFile,
 		groups: readonly InlineGroupSegment[],
-		attemptContext: TranslationAttemptContext,
 		segmentById: ReadonlyMap<string, TranslatableSegment>,
-		fileContext: TranslationFileContext,
+		usageMeter: LlmUsageMeter,
 	) {
 		const translations: Record<string, string> = {};
 
@@ -973,80 +908,10 @@ export class TranslatorService {
 		for (const batch of batches) {
 			Object.assign(
 				translations,
-				await this.translateSegmentBatchItems(
-					file,
-					batch,
-					attemptContext,
-					segmentById,
-					fileContext,
-				),
+				await this.translateSegmentBatchItems(file, batch, segmentById, usageMeter),
 			);
 		}
 
 		return translations;
-	}
-
-	/**
-	 * Returns whether a failed multi-item segment batch can be recovered by splitting and retrying halves.
-	 *
-	 * @param batchItems Segment batch items from the failed call
-	 * @param error Caught rejection from segment batch translation
-	 *
-	 * @returns `true` when the batch has more than one item and the error is splittable
-	 */
-	private shouldSplitSegmentBatchOnError(
-		batchItems: readonly SegmentBatchRequestItem[],
-		error: unknown,
-	) {
-		return batchItems.length > 1 && isSegmentBatchSplittableError(error);
-	}
-
-	/**
-	 * Recovers a failed segment batch by translating each half recursively.
-	 *
-	 * @param error Caught splittable rejection from {@link translateSegmentBatchItems}
-	 * @param file Work file for the document being translated
-	 * @param batchItems Full segment batch that failed
-	 * @param attemptContext Reserved per-attempt metadata for the system prompt (currently empty)
-	 * @param segmentById Lookup of segment metadata by id
-	 * @param fileContext Per-call translation state for the active file
-	 *
-	 * @returns Merged translations from both halves
-	 */
-	private async recoverSegmentBatchViaSplit(
-		error: unknown,
-		file: TranslationFile,
-		batchItems: readonly SegmentBatchRequestItem[],
-		attemptContext: TranslationAttemptContext,
-		segmentById: ReadonlyMap<string, TranslatableSegment>,
-		fileContext: TranslationFileContext,
-	): Promise<SegmentTranslationMap> {
-		const [firstHalf, secondHalf] = splitSegmentBatchInHalf(batchItems);
-
-		file.logger.info(
-			{
-				segmentCount: batchItems.length,
-				firstHalfCount: firstHalf.length,
-				reason: getSegmentBatchSplitReason(error),
-			},
-			"Segment batch failed; splitting batch and retrying halves",
-		);
-
-		const firstTranslations = await this.translateSegmentBatchItems(
-			file,
-			firstHalf,
-			attemptContext,
-			segmentById,
-			fileContext,
-		);
-		const secondTranslations = await this.translateSegmentBatchItems(
-			file,
-			secondHalf,
-			attemptContext,
-			segmentById,
-			fileContext,
-		);
-
-		return { ...firstTranslations, ...secondTranslations };
 	}
 }

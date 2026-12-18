@@ -6,12 +6,10 @@ import {
 	ApplicationError,
 	ErrorCode,
 	flattenOpenAiStyleErrorPayload,
-	getSegmentBatchSplitReason,
+	getLlmOutputFailure,
 	handleTopLevelError,
 	isCompletionLengthTruncationError,
-	isSegmentBatchIdMismatchError,
-	isSegmentBatchSplittableError,
-	isSegmentBatchStructuredOutputError,
+	LLM_OUTPUT_FAILURES,
 	toLlmApiErrorLogFields,
 	toSafeErrorLogFields,
 } from "@/shared/errors/";
@@ -145,210 +143,59 @@ describe("handleTopLevelError", () => {
 	});
 });
 
-describe("isSegmentBatchIdMismatchError", () => {
-	test("returns true for segment batch id mismatch ApplicationError", () => {
+function createLlmOutputFailureError(llmOutputFailure: unknown) {
+	return new ApplicationError(
+		"Segment batch failed",
+		ErrorCode.TranslationFailed,
+		"SegmentBatchTranslator.translate",
+		{ llmOutputFailure },
+	);
+}
+
+describe("getLlmOutputFailure", () => {
+	test.each(Object.values(LLM_OUTPUT_FAILURES))("returns '%s' from error metadata", (failure) => {
+		expect(getLlmOutputFailure(createLlmOutputFailureError(failure))).toBe(failure);
+	});
+
+	test("unwraps AbortError", () => {
+		const inner = createLlmOutputFailureError(LLM_OUTPUT_FAILURES.structuredOutput);
+
+		expect(getLlmOutputFailure(new AbortError(inner))).toBe(LLM_OUTPUT_FAILURES.structuredOutput);
+	});
+
+	test("ignores the message of an ApplicationError without a failure kind", () => {
 		const error = new ApplicationError(
 			"Segment batch response ids do not match requested segments",
 			ErrorCode.TranslationFailed,
-			"TranslationLlmClient.callLanguageModelSegmentBatch",
+			"SegmentBatchTranslator.translate",
 		);
 
-		expect(isSegmentBatchIdMismatchError(error)).toBe(true);
+		expect(getLlmOutputFailure(error)).toBeUndefined();
 	});
 
-	test("returns true when wrapped in AbortError", () => {
-		const inner = new ApplicationError(
-			"Segment batch response ids do not match requested segments",
-			ErrorCode.TranslationFailed,
-			"TranslationLlmClient.callLanguageModelSegmentBatch",
-		);
-
-		expect(isSegmentBatchIdMismatchError(new AbortError(inner))).toBe(true);
+	test("returns undefined for an unknown failure kind", () => {
+		expect(getLlmOutputFailure(createLlmOutputFailureError("timeout"))).toBeUndefined();
 	});
 
-	test("returns false for JSON parse failure", () => {
-		const error = new ApplicationError(
-			"Segment batch response was not valid JSON",
-			ErrorCode.TranslationFailed,
-			"TranslationLlmClient.callLanguageModelSegmentBatch",
-		);
-
-		expect(isSegmentBatchIdMismatchError(error)).toBe(false);
-	});
-
-	test("returns false for non-ApplicationError", () => {
-		expect(isSegmentBatchIdMismatchError(new Error("random"))).toBe(false);
-	});
+	test.each([new Error("network"), new SyntaxError("bad json"), null])(
+		"returns undefined for %p",
+		(error) => {
+			expect(getLlmOutputFailure(error)).toBeUndefined();
+		},
+	);
 });
 
 describe("isCompletionLengthTruncationError", () => {
-	test("returns true for truncated-output ApplicationError", () => {
-		const error = new ApplicationError(
-			"Language model response ended at max completion tokens (truncated output)",
-			ErrorCode.TranslationFailed,
-			"TranslationLlmClient.callLanguageModel",
-		);
-
-		expect(isCompletionLengthTruncationError(error)).toBe(true);
-	});
-
-	test("returns true when wrapped in AbortError", () => {
-		const inner = new ApplicationError(
-			"Language model response ended at max completion tokens (truncated output)",
-			ErrorCode.TranslationFailed,
-			"TranslationLlmClient.callLanguageModel",
-		);
+	test("returns true for a truncated failure wrapped in AbortError", () => {
+		const inner = createLlmOutputFailureError(LLM_OUTPUT_FAILURES.truncated);
 
 		expect(isCompletionLengthTruncationError(new AbortError(inner))).toBe(true);
 	});
 
-	test("returns false for id mismatch error", () => {
-		const error = new ApplicationError(
-			"Segment batch response ids do not match requested segments",
-			ErrorCode.TranslationFailed,
-			"TranslationLlmClient.callLanguageModelSegmentBatch",
-		);
+	test("returns false for an id mismatch failure", () => {
+		const error = createLlmOutputFailureError(LLM_OUTPUT_FAILURES.idMismatch);
 
 		expect(isCompletionLengthTruncationError(error)).toBe(false);
-	});
-
-	test("returns false for non-ApplicationError", () => {
-		expect(isCompletionLengthTruncationError(new Error("generic failure"))).toBe(false);
-	});
-
-	test("returns false for null", () => {
-		expect(isCompletionLengthTruncationError(null)).toBe(false);
-	});
-});
-
-describe("isSegmentBatchStructuredOutputError", () => {
-	test.each([
-		"Segment batch response was not valid JSON",
-		"Segment batch response failed schema validation",
-	])("returns true for '%s'", (message) => {
-		const error = new ApplicationError(
-			message,
-			ErrorCode.TranslationFailed,
-			"TranslationLlmClient.callLanguageModelSegmentBatch",
-		);
-
-		expect(isSegmentBatchStructuredOutputError(error)).toBe(true);
-	});
-
-	test("returns true when wrapped in AbortError", () => {
-		const inner = new ApplicationError(
-			"Segment batch response was not valid JSON",
-			ErrorCode.TranslationFailed,
-			"TranslationLlmClient.callLanguageModelSegmentBatch",
-		);
-
-		expect(isSegmentBatchStructuredOutputError(new AbortError(inner))).toBe(true);
-	});
-
-	test("returns false for id mismatch error", () => {
-		const error = new ApplicationError(
-			"Segment batch response ids do not match requested segments",
-			ErrorCode.TranslationFailed,
-			"TranslationLlmClient.callLanguageModelSegmentBatch",
-		);
-
-		expect(isSegmentBatchStructuredOutputError(error)).toBe(false);
-	});
-
-	test("returns false for truncation error", () => {
-		const error = new ApplicationError(
-			"Language model response ended at max completion tokens (truncated output)",
-			ErrorCode.TranslationFailed,
-			"TranslationLlmClient.callLanguageModel",
-		);
-
-		expect(isSegmentBatchStructuredOutputError(error)).toBe(false);
-	});
-
-	test("returns false for non-TranslationFailed error code", () => {
-		const error = new ApplicationError(
-			"Segment batch response was not valid JSON",
-			ErrorCode.NoContent,
-			"TranslationLlmClient.callLanguageModelSegmentBatch",
-		);
-
-		expect(isSegmentBatchStructuredOutputError(error)).toBe(false);
-	});
-
-	test("returns false for non-ApplicationError", () => {
-		expect(isSegmentBatchStructuredOutputError(new SyntaxError("bad json"))).toBe(false);
-	});
-
-	test("returns false for null", () => {
-		expect(isSegmentBatchStructuredOutputError(null)).toBe(false);
-	});
-});
-
-describe("isSegmentBatchSplittableError", () => {
-	test("returns true for truncation, id mismatch, and structured output failures", () => {
-		expect(
-			isSegmentBatchSplittableError(
-				new ApplicationError(
-					"Model returned truncated output",
-					ErrorCode.TranslationFailed,
-					"TranslationLlmClient.callLanguageModelSegmentBatch",
-				),
-			),
-		).toBe(true);
-		expect(
-			isSegmentBatchSplittableError(
-				new ApplicationError(
-					"Segment batch response ids do not match requested segments",
-					ErrorCode.TranslationFailed,
-					"TranslationLlmClient.callLanguageModelSegmentBatch",
-				),
-			),
-		).toBe(true);
-		expect(
-			isSegmentBatchSplittableError(
-				new ApplicationError(
-					"Segment batch response was not valid JSON",
-					ErrorCode.TranslationFailed,
-					"TranslationLlmClient.callLanguageModelSegmentBatch",
-				),
-			),
-		).toBe(true);
-	});
-
-	test("returns false for unrelated errors", () => {
-		expect(isSegmentBatchSplittableError(new Error("network"))).toBe(false);
-	});
-});
-
-describe("getSegmentBatchSplitReason", () => {
-	test("maps splittable errors to log reasons", () => {
-		expect(
-			getSegmentBatchSplitReason(
-				new ApplicationError(
-					"Model returned truncated output",
-					ErrorCode.TranslationFailed,
-					"TranslationLlmClient.callLanguageModelSegmentBatch",
-				),
-			),
-		).toBe("completion_token_limit");
-		expect(
-			getSegmentBatchSplitReason(
-				new ApplicationError(
-					"Segment batch response ids do not match requested segments",
-					ErrorCode.TranslationFailed,
-					"TranslationLlmClient.callLanguageModelSegmentBatch",
-				),
-			),
-		).toBe("segment_batch_id_mismatch");
-		expect(
-			getSegmentBatchSplitReason(
-				new ApplicationError(
-					"Segment batch response failed schema validation",
-					ErrorCode.TranslationFailed,
-					"TranslationLlmClient.callLanguageModelSegmentBatch",
-				),
-			),
-		).toBe("structured_output_error");
 	});
 });
 

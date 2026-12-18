@@ -5,8 +5,8 @@ import type { ChunksManager } from "@/app/services/translator/chunking";
 import type { TranslationLlmClient } from "@/app/services/translator/llm/translation-llm.client";
 
 import { LegacyBodyTranslationService } from "@/app/services/translator/legacy/legacy-body-translation.service";
-import { createTranslationFileContext } from "@/app/services/translator/translation-file-context";
-import { ApplicationError, ErrorCode } from "@/shared/errors/";
+import { LlmUsageMeter } from "@/app/services/translator/llm-usage-meter";
+import { ApplicationError, ErrorCode, LLM_OUTPUT_FAILURES } from "@/shared/errors/";
 
 import { createTranslationFileFixture } from "@tests/fixtures";
 
@@ -16,6 +16,7 @@ function createTruncationError() {
 			"Language model response ended at max completion tokens (truncated output)",
 			ErrorCode.TranslationFailed,
 			"TranslationLlmClient.callLanguageModel",
+			{ llmOutputFailure: LLM_OUTPUT_FAILURES.truncated },
 		),
 	);
 }
@@ -86,14 +87,13 @@ describe("LegacyBodyTranslationService", () => {
 		const file = createTranslationFileFixture({
 			content: "Large markdown body for legacy chunking.",
 		});
-		const fileContext = createTranslationFileContext();
+		const usageMeter = new LlmUsageMeter();
 
-		const result = await service.translateMarkdownBodyLegacy(file, undefined, fileContext);
+		const result = await service.translateMarkdownBodyLegacy(file, usageMeter);
 
-		expect(result).toBe("part-apart-b");
+		expect(result).toEqual({ text: "part-apart-b", path: "legacy-chunked" });
 		expect(chunkContent).toHaveBeenCalledWith("large-chunk", expect.any(Number));
 		expect(callLanguageModel).toHaveBeenCalledTimes(3);
-		expect(fileContext.translationPath).toBe("legacy-chunked");
 	});
 
 	test("falls back to chunked translation when full-body translation truncates", async () => {
@@ -106,13 +106,12 @@ describe("LegacyBodyTranslationService", () => {
 		const file = createTranslationFileFixture({
 			content: "Body that fits one request but truncates.",
 		});
-		const fileContext = createTranslationFileContext();
+		const usageMeter = new LlmUsageMeter();
 
-		const result = await service.translateMarkdownBodyLegacy(file, undefined, fileContext);
+		const result = await service.translateMarkdownBodyLegacy(file, usageMeter);
 
-		expect(result).toBe("chunk-one");
+		expect(result).toEqual({ text: "chunk-one", path: "legacy-chunked" });
 		expect(needsChunking).toHaveBeenCalled();
 		expect(callLanguageModel).toHaveBeenCalledTimes(2);
-		expect(fileContext.translationPath).toBe("legacy-chunked");
 	});
 });

@@ -196,18 +196,46 @@ describe("TranslatorService", () => {
 			expect(mockChatCompletionsCreate).toHaveBeenCalledTimes(1);
 		});
 
-		test("throws ApplicationError when LLM response has no id, usage, or choices", () => {
+		test("throws ApplicationError when LLM response has no id or usage", () => {
 			mockChatCompletionsCreate.mockResolvedValue(
 				createChatCompletionFixture({
 					id: undefined,
 					created: 0,
 					model: "test",
-					choices: [],
 					usage: undefined,
 				}),
 			);
 
 			expect(translatorService.testConnectivity()).rejects.toThrow("Invalid LLM API response");
+		});
+
+		test("throws NoContent ApplicationError when every connectivity reply has no choices", () => {
+			mockChatCompletionsCreate.mockResolvedValue(
+				createChatCompletionFixture({
+					created: 0,
+					model: "test",
+					choices: [],
+				}),
+			);
+
+			expect(translatorService.testConnectivity()).rejects.toMatchObject({
+				code: ErrorCode.NoContent,
+			});
+		});
+
+		test("retries a connectivity reply that has no choices", async () => {
+			const service = createTestTranslatorService({ retryConfig: { retries: 2, minTimeout: 1 } });
+			mockChatCompletionsCreate
+				.mockResolvedValueOnce({
+					...createChatCompletionFixture(),
+					choices: undefined,
+					error: { code: 504, message: "The operation was aborted" },
+				} as unknown as ReturnType<typeof createChatCompletionFixture>)
+				.mockResolvedValueOnce(createChatCompletionFixture());
+
+			await service.testConnectivity();
+
+			expect(mockChatCompletionsCreate).toHaveBeenCalledTimes(2);
 		});
 
 		test("recovers from a transient rate limit within the retry budget", async () => {
@@ -504,7 +532,7 @@ describe("TranslatorService", () => {
 					"Title": "Título",
 					"Section": "Seção",
 					"To opt-in, wrap it.": "Para optar, envolva.",
-					'// "what" to animate.': "// o que animar.",
+					"// “what” to animate.": "// o que animar.",
 					"After": "Depois.",
 				});
 
@@ -514,7 +542,7 @@ describe("TranslatorService", () => {
 				const segmentSources = collectSegmentBatchSources().join("\n");
 
 				expect(segmentSources).toContain("To opt-in, wrap it.");
-				expect(segmentSources).toContain('// "what" to animate.');
+				expect(segmentSources).toContain("// “what” to animate.");
 				expect(segmentSources).not.toContain("animate me");
 			});
 
@@ -611,7 +639,7 @@ describe("TranslatorService", () => {
 
 				mockSegmentAwareTranslation({
 					"Title": "Título",
-					'// "what" to animate.': "// o que animar.",
+					"// “what” to animate.": "// o que animar.",
 				});
 
 				const file = createTranslationFileFixture({ content: markdown });
@@ -619,7 +647,7 @@ describe("TranslatorService", () => {
 
 				const segmentSources = collectSegmentBatchSources().join("\n");
 
-				expect(segmentSources).toContain('// "what" to animate.');
+				expect(segmentSources).toContain("// “what” to animate.");
 				expect(segmentSources).not.toContain("animate me");
 			});
 		});
@@ -1097,6 +1125,89 @@ describe("TranslatorService", () => {
 				expect(warnSpy).toHaveBeenCalled();
 			});
 
+			test("should dispatch segment batches concurrently", async () => {
+				const sections = Array.from(
+					{ length: 30 },
+					(_, i) => `## Section ${i + 1}\n\n${"Documentation paragraph. ".repeat(60)}`,
+				);
+				let inFlight = 0;
+				let maxInFlight = 0;
+
+				mockChatCompletionsCreate.mockImplementation(async (params: unknown) => {
+					const userContent = getUserMessageFromCompletionParams(params)?.content ?? "";
+
+					if (!isSegmentBatchUserMessage(userContent)) {
+						return createChatCompletionFixture(userContent);
+					}
+
+					const payload = JSON.parse(userContent) as {
+						items: { segmentId: string; source: string }[];
+					};
+
+					inFlight += 1;
+					maxInFlight = Math.max(maxInFlight, inFlight);
+					await new Promise((resolve) => setTimeout(resolve, 5));
+					inFlight -= 1;
+
+					return createChatCompletionFixture(
+						createSegmentBatchLlmJsonContent(
+							payload.items.map((item) => ({
+								segmentId: item.segmentId,
+								translated: item.source,
+							})),
+						),
+					);
+				});
+
+				const file = createTranslationFileFixture({ content: sections.join("\n\n") });
+				const result = await translatorService.translateContent(file);
+
+				expect(result.translationPath).toBe("segment");
+				expect(maxInFlight).toBeGreaterThan(1);
+			});
+
+			test("should fall back when one of several concurrent segment batches fails", async () => {
+				const sections = Array.from(
+					{ length: 30 },
+					(_, i) => `## Section ${i + 1}\n\n${"Documentation paragraph. ".repeat(60)}`,
+				);
+				let segmentCalls = 0;
+
+				mockChatCompletionsCreate.mockImplementation((params: unknown) => {
+					const userContent = getUserMessageFromCompletionParams(params)?.content ?? "";
+
+					if (!isSegmentBatchUserMessage(userContent)) {
+						return Promise.resolve(createChatCompletionFixture(userContent));
+					}
+
+					segmentCalls += 1;
+
+					if (segmentCalls >= 2) return Promise.reject(new Error("segment batch unavailable"));
+
+					const payload = JSON.parse(userContent) as {
+						items: { segmentId: string; source: string }[];
+					};
+
+					return Promise.resolve(
+						createChatCompletionFixture(
+							createSegmentBatchLlmJsonContent(
+								payload.items.map((item) => ({
+									segmentId: item.segmentId,
+									translated: item.source,
+								})),
+							),
+						),
+					);
+				});
+
+				const file = createTranslationFileFixture({ content: sections.join("\n\n") });
+				const warnSpy = spyOn(file.logger, "warn");
+				const result = await translatorService.translateContent(file);
+
+				expect(result.translationPath).not.toBe("segment");
+				expect(warnSpy).toHaveBeenCalled();
+			});
+
 			test("should return body unchanged when there are no translate-kind segments", async () => {
 				const codeOnlyBody = "```js\nconst x = 1;\n```\n";
 
@@ -1130,12 +1241,17 @@ describe("TranslatorService", () => {
 					};
 
 					if (segmentBatchAttempts === 1 && payload.items.length > 1) {
-						return Promise.reject(
-							new ApplicationError(
-								"Language model response ended at max completion tokens (truncated output)",
-								ErrorCode.TranslationFailed,
-								"TranslationLlmClient.callLanguageModelSegmentBatch",
-							),
+						return Promise.resolve(
+							createChatCompletionFixture({
+								choices: [
+									{
+										message: { content: '{"items": [', refusal: null, role: "assistant" },
+										finish_reason: "length",
+										index: 0,
+										logprobs: null,
+									},
+								],
+							}),
 						);
 					}
 
@@ -1154,8 +1270,9 @@ describe("TranslatorService", () => {
 				const file = createTranslationFileFixture({ content: body });
 				const result = await translatorService.translateContent(file);
 
-				expect(segmentBatchAttempts).toBeGreaterThan(1);
-				expect(result.content).toContain("[pt]");
+				expect(segmentBatchAttempts).toBe(3);
+				expect(result.content).toContain("Alpha sentence.[pt]");
+				expect(result.content).toContain("Gamma sentence.[pt]");
 			});
 		});
 	});

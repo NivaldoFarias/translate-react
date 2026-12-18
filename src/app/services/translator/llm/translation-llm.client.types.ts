@@ -21,7 +21,7 @@ export interface TranslationLlmClientDependencies {
 	/** Retry configuration for LLM API calls */
 	retryConfig: RetryOptions;
 
-	/** Builds system prompts for markdown and frontmatter batch calls */
+	/** Builds system prompts for markdown, frontmatter batch and segment batch calls */
 	promptBuilder: TranslationPromptBuilder;
 
 	/** Estimates input token count for logging and diagnostics */

@@ -3,7 +3,7 @@ import { StatusCodes } from "http-status-codes";
 import { AbortError } from "p-retry";
 
 import { isSegmentTranslationLegacyFallbackEligible } from "@/app/services/translator/translator-error.helpers";
-import { ApplicationError, ErrorCode } from "@/shared/errors/";
+import { ApplicationError, ErrorCode, LLM_OUTPUT_FAILURES } from "@/shared/errors/";
 
 import { createOpenAIApiErrorFixture } from "@tests/fixtures";
 
@@ -36,7 +36,7 @@ describe("isSegmentTranslationLegacyFallbackEligible", () => {
 		expect(isSegmentTranslationLegacyFallbackEligible(error)).toBe(false);
 	});
 
-	test("returns false for non-splittable ApplicationError", () => {
+	test("returns false for ApplicationError without an LLM output failure", () => {
 		const error = new ApplicationError(
 			"File content is empty",
 			ErrorCode.NoContent,
@@ -46,11 +46,12 @@ describe("isSegmentTranslationLegacyFallbackEligible", () => {
 		expect(isSegmentTranslationLegacyFallbackEligible(error)).toBe(false);
 	});
 
-	test("returns true for splittable segment batch ApplicationError", () => {
+	test("returns true for ApplicationError with an LLM output failure", () => {
 		const error = new ApplicationError(
 			"Segment batch response was not valid JSON",
 			ErrorCode.TranslationFailed,
 			"TranslationLlmClient.callLanguageModelSegmentBatch",
+			{ llmOutputFailure: LLM_OUTPUT_FAILURES.structuredOutput },
 		);
 
 		expect(isSegmentTranslationLegacyFallbackEligible(error)).toBe(true);

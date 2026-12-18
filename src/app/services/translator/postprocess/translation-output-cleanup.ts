@@ -64,6 +64,21 @@ const DUPLICATED_ENGLISH_USE_CLIENT_LEAD_IN = /(\bWith\s+`'use client'`)\s+With\
 /** Leading markdown heading markers duplicated inside a heading text segment */
 const ECHOED_HEADING_MARKERS = /^#{1,6}\s+/;
 
+/** Matches a fence comment segment path, as built by `extractFenceCommentSegments` (`.../comment[42]`) */
+const FENCE_COMMENT_SEGMENT_PATH = /\/comment\[\d+\](?:#\d+)?$/;
+
+/** Captures the `//` marker and the spacing after it at the start of a line comment */
+const LINE_COMMENT_MARKER = /^\/\/[ \t]?/;
+
+/** Opening quote marks a model may wrap a whole segment translation in */
+const WRAPPING_OPEN_QUOTES = new Set(["«", "“", '"']);
+
+/** Closing quote marks accepted at the end of a wrapped segment, including the stray `'` seen in ru */
+const WRAPPING_CLOSE_QUOTES = new Set(["»", "”", '"', "'"]);
+
+/** Every quote mark that, at either end of the source, means the source itself is quoted */
+const SOURCE_EDGE_QUOTES = new Set([...WRAPPING_OPEN_QUOTES, ...WRAPPING_CLOSE_QUOTES, "‘", "’"]);
+
 /**
  * Spurious whitespace between inline code and following punctuation.
  *
@@ -482,7 +497,97 @@ export function stripEchoedHeadingMarkers(text: string) {
 }
 
 /**
- * Applies segment-safe cleanup and heading-specific sanitization before reinsertion.
+ * Removes quote marks the model wrapped around a whole segment translation.
+ *
+ * Seen in ru with Nemotron 3 Ultra: prose paragraphs, the `use-memo.md` intro and a code comment
+ * came back as `«...»`, once closed with a stray `'`. In a code comment the wrap breaks the example
+ * (`}); «// ...»`). Only the outermost pair is removed, and only when the source starts and ends
+ * without a quote mark, so a segment that really is a quotation keeps its quotes.
+ *
+ * @param translated Cleaned segment translation
+ * @param sourceText Original segment source span
+ *
+ * @returns Translation without the wrapping quote marks, boundary whitespace kept
+ *
+ * @example
+ * ```typescript
+ * stripSegmentQuoteWrap("«Компилятор вставил зависимости.»", "Compiler inserted dependencies.");
+ * // "Компилятор вставил зависимости."
+ * ```
+ */
+export function stripSegmentQuoteWrap(translated: string, sourceText: string) {
+	const source = sourceText.trim();
+	const isSourceQuoted =
+		SOURCE_EDGE_QUOTES.has(source.at(0) ?? "") || SOURCE_EDGE_QUOTES.has(source.at(-1) ?? "");
+
+	if (isSourceQuoted) return translated;
+
+	const body = translated.trim();
+	const isWrapped =
+		body.length > 2 &&
+		WRAPPING_OPEN_QUOTES.has(body.at(0) ?? "") &&
+		WRAPPING_CLOSE_QUOTES.has(body.at(-1) ?? "");
+
+	if (!isWrapped) return translated;
+
+	const leading = /^\s*/.exec(translated)?.[0] ?? "";
+	const trailing = /\s*$/.exec(translated)?.[0] ?? "";
+
+	return `${leading}${body.slice(1, -1).trim()}${trailing}`;
+}
+
+/**
+ * Puts back the comment syntax a fence comment translation dropped.
+ *
+ * Each code comment is translated as its own segment and reinserted as returned, so a reply
+ * that loses `//` turns the comment into broken code (seen in pt-br with Nemotron 3 Ultra:
+ * `Diferente do local state, ...` replaced `// Unlike local state, ...` in a `js` fence).
+ * Every line of a `//` comment translation gets the source marker back; a slash-star comment gets
+ * its opening and closing markers back.
+ *
+ * @param translated Cleaned translation of the comment segment
+ * @param sourceText Original comment, including its markers
+ *
+ * @returns Translation that is still a comment of the same kind as `sourceText`
+ *
+ * @example
+ * ```typescript
+ * restoreFenceCommentMarkers("Diferente do local state.", "// Unlike local state.");
+ * // "// Diferente do local state."
+ * ```
+ */
+export function restoreFenceCommentMarkers(translated: string, sourceText: string) {
+	const lineMarker = LINE_COMMENT_MARKER.exec(sourceText.trimStart())?.[0];
+
+	if (lineMarker !== undefined) {
+		return translated
+			.split("\n")
+			.map((line) => {
+				const indent = /^\s*/.exec(line)?.[0] ?? "";
+				const content = line.slice(indent.length);
+				const hasMarker = content.startsWith("//");
+
+				return hasMarker || content.length === 0 ? line : `${indent}${lineMarker}${content}`;
+			})
+			.join("\n");
+	}
+
+	const isBlockComment = sourceText.trimStart().startsWith("/*");
+
+	if (!isBlockComment) return translated;
+
+	const leading = /^\s*/.exec(translated)?.[0] ?? "";
+	const trailing = /\s*$/.exec(translated)?.[0] ?? "";
+	let body = translated.trim();
+
+	if (!body.startsWith("/*")) body = `/* ${body}`;
+	if (!body.endsWith("*/")) body = `${body} */`;
+
+	return `${leading}${body}${trailing}`;
+}
+
+/**
+ * Applies segment-safe cleanup, quote-wrap removal, and heading and fence comment sanitization before reinsertion.
  *
  * @param translated Raw segment translation from the language model
  * @param sourceText Original segment source span
@@ -497,10 +602,17 @@ export function sanitizeSegmentTranslation(
 	segmentPath: string,
 	file: TranslationFile,
 ) {
-	let cleaned = cleanupSegmentSnippet(translated, sourceText, file);
+	let cleaned = stripSegmentQuoteWrap(
+		cleanupSegmentSnippet(translated, sourceText, file),
+		sourceText,
+	);
 
 	if (isHeadingTextSegmentPath(segmentPath)) {
 		cleaned = stripEchoedHeadingMarkers(cleaned);
+	}
+
+	if (FENCE_COMMENT_SEGMENT_PATH.test(segmentPath)) {
+		cleaned = restoreFenceCommentMarkers(cleaned, sourceText);
 	}
 
 	return cleaned;

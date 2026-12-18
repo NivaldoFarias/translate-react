@@ -4,7 +4,6 @@ import { localeService } from "@/app/composition";
 import { ruLocale } from "@/app/locales";
 import { LocaleService } from "@/app/locales/locale.service";
 import { TranslationPromptBuilder } from "@/app/services/translator/llm/translation-prompt.builder";
-import { emptyTranslationAttemptContext } from "@/app/services/translator/pipeline/translation-attempt.context";
 import { TranslationFile } from "@/app/services/translator/translation-file";
 
 import { createMockLanguageDetectorService } from "@tests/mocks";
@@ -23,7 +22,6 @@ describe("TranslationPromptBuilder", () => {
 		const prompt = builder.buildSystemPrompt({
 			file,
 			userMessageContent: file.content,
-			attemptContext: emptyTranslationAttemptContext(),
 			translationGuidelines: null,
 		});
 

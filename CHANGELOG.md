@@ -4,6 +4,32 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [S
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-18
+
+### Changed
+
+- Segment batches for one file are translated in parallel instead of one after another, within the existing `MAX_LLM_CONCURRENCY` and `LLM_MAX_REQUESTS_PER_MINUTE` limits. The largest smoke fixture now translates in about 3 minutes instead of about 15, and a `quick` smoke job takes about 6 minutes instead of 16–20.
+- Lint fails on functions with a cyclomatic complexity above 20 (ESLint `complexity`).
+
+### Fixed
+
+- A run stopped mid-way by the circuit breaker or an LLM account limit no longer leaves out the pull requests it already opened from the translation-progress issue. The comment is now posted with the results so far before the run fails, so the next run no longer reports those pull requests as reused.
+- A translation pull request a maintainer approved and then commented on is no longer treated as unapproved, which could close it as not translated. Comment-only reviews no longer replace an earlier approval; a later request for changes or a dismissal still does.
+
+## [0.5.0] - 2026-12-17
+
+### Changed
+
+- A run that hits an LLM account limit (no credit, a spent key limit, the daily free-model quota or an invalid API key) now stops after that file and names the cause in the step summary, instead of failing up to 4 more files before the circuit breaker stopped it with "consecutive failures exceeded threshold".
+
+### Fixed
+
+- Segment translations no longer lose the rest of a sentence at a quoted word. When the model copied an unescaped `"` into its JSON reply, the string closed early and the text after it was dropped, while the reply still parsed (seen in pt-br with Nemotron 3 Ultra, in prose and code comments). Straight double quotes in a segment are now sent as curly quotes, which can't close a JSON string, and turned back into straight quotes in the translation. A segment that still comes back cut is requested once more before it's kept.
+- The step summary under-reported tokens and cost on files that needed recovery: segment batch calls whose output was thrown away (a batch later split, retried or replaced by full-body translation) were left out. Every call now counts toward the totals.
+- A model reply with no `choices` (OpenRouter can return an `error` object with HTTP 200, for example after an upstream timeout) no longer fails the file, or the startup connectivity check, on the first attempt. It used to crash with `TypeError: undefined is not an object (evaluating 'completion.choices[0]')`, which skipped the retry policy. It now raises a `NO_CONTENT` error that is retried and logs the provider's error.
+- Translated code comments no longer turn into broken code when the model drops the comment marker. A `//` line came back as plain text inside a `js` example (seen in pt-br with Nemotron 3 Ultra). The marker of the source comment (`//`, or `/*` and `*/`) is now put back.
+- Segment translations no longer come back wrapped in quote marks the source doesn't have. The model sometimes returned a whole paragraph or code comment as `«...»` (seen in ru with Nemotron 3 Ultra), which in a code comment broke the example. The outer quotes are now removed when the source isn't quoted.
+
 ## [0.4.0] - 2026-12-10
 
 ### Added
@@ -482,6 +508,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [S
 
 - README `MAX_RETRY_ATTEMPTS` default matches runtime (`3`).
 
+[0.5.1]: https://github.com/NivaldoFarias/translate-react/releases/tag/v0.5.1
+[0.5.0]: https://github.com/NivaldoFarias/translate-react/releases/tag/v0.5.0
 [0.4.0]: https://github.com/NivaldoFarias/translate-react/releases/tag/v0.4.0
 [0.3.2]: https://github.com/NivaldoFarias/translate-react/releases/tag/v0.3.2
 [0.3.1]: https://github.com/NivaldoFarias/translate-react/releases/tag/v0.3.1

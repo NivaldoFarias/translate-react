@@ -3,7 +3,6 @@ import type { Logger } from "pino";
 import type { LocaleRulesConfig } from "@/app/locales/types";
 import type { LocaleService } from "@/app/services/locale/";
 
-import type { TranslationAttemptContext } from "../pipeline/translation-attempt.context";
 import type { TranslationFile } from "../translation-file";
 
 import type {
@@ -25,15 +24,12 @@ export interface BuildMarkdownDocumentPromptParams {
 	/** When set, documents that `userMessageContent` is one slice of a larger markdown body */
 	chunkProgress?: ChunkTranslationProgress;
 
-	/** Maintainer feedback for re-translations, when present */
-	attemptContext: TranslationAttemptContext;
-
 	/** Optional glossary lines appended to the prompt */
 	translationGuidelines: string | null;
 }
 
 /**
- * Builds system prompts for markdown body and frontmatter batch LLM calls.
+ * Builds system prompts for markdown document, frontmatter batch and segment batch LLM calls.
  */
 export class TranslationPromptBuilder {
 	private readonly componentLogger = baseLogger.child({
@@ -54,8 +50,8 @@ export class TranslationPromptBuilder {
 	/**
 	 * Builds the system prompt for an LLM translation call.
 	 *
-	 * @param params Prompt inputs including file, slice progress, and attempt context
-	 * @param systemPromptKind Document translation vs batched YAML metadata JSON
+	 * @param params Prompt inputs including file, slice progress, and translation guidelines
+	 * @param systemPromptKind Which prompt to build: full markdown document, frontmatter batch or segment batch
 	 *
 	 * @returns The system prompt string
 	 */

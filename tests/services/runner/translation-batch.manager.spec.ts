@@ -1,4 +1,6 @@
 import { describe, expect, test } from "bun:test";
+import { StatusCodes } from "http-status-codes";
+import { APIError } from "openai";
 
 import type { ProcessedFileResult } from "@/app/services/github/types";
 
@@ -230,6 +232,38 @@ describe("TranslationBatchManager", () => {
 			await manager.processBatches(files, files.length, results).catch(() => undefined);
 
 			expect(results.size).toBe(MAX_CONSECUTIVE_FAILURES);
+		});
+
+		test("stops after the first file and rethrows when the LLM account has no credit", async () => {
+			const github = createMockGitHubService();
+			const translator = createMockTranslatorService();
+			const languageDetector = createMockLanguageDetectorService();
+			const creditError = APIError.generate(
+				StatusCodes.PAYMENT_REQUIRED,
+				{ error: { message: "Insufficient credits" } },
+				undefined,
+				new Headers(),
+			);
+			github.findPullRequestByBranch.mockResolvedValue(undefined);
+			languageDetector.analyzeLanguage.mockResolvedValue(createUntranslatedLanguageAnalysis());
+			translator.translateContent.mockRejectedValue(creditError);
+			const manager = createTestTranslationBatchManager({ github, translator, languageDetector });
+			const files = Array.from({ length: 3 }, (_, index) =>
+				createTranslationFileFixture({
+					path: `src/content/pages/file-${index}.md`,
+					filename: `file-${index}.md`,
+				}),
+			);
+			const results = new Map<string, ProcessedFileResult>();
+
+			const outcome = await manager
+				.processBatches(files, files.length, results)
+				.catch((error: unknown) => error);
+
+			expect(outcome).toBe(creditError);
+			expect(translator.translateContent).toHaveBeenCalledTimes(1);
+			expect([...results.keys()]).toEqual(["file-0.md"]);
+			expect(results.get("file-0.md")?.error).toBe(creditError);
 		});
 
 		test("preserves approved pull request when resetting an existing translation branch", async () => {

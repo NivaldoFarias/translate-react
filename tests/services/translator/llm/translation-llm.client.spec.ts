@@ -3,10 +3,15 @@ import { beforeEach, describe, expect, test } from "bun:test";
 import type { TranslationLlmClientDependencies } from "@/app/services/translator/llm/translation-llm.client.types";
 
 import { localeService } from "@/app/composition";
-import { SEGMENT_BATCH_ID_MISMATCH_RECOVERY_OPTIONS } from "@/app/services/translator/llm/segment-batch-id-match.util";
 import { TranslationLlmClient } from "@/app/services/translator/llm/translation-llm.client";
 import { TranslationPromptBuilder } from "@/app/services/translator/llm/translation-prompt.builder";
-import { ApplicationError, ErrorCode, isCompletionLengthTruncationError } from "@/shared/errors/";
+import {
+	ApplicationError,
+	ErrorCode,
+	getLlmOutputFailure,
+	isCompletionLengthTruncationError,
+	LLM_OUTPUT_FAILURES,
+} from "@/shared/errors/";
 
 import {
 	createChatCompletionFixture,
@@ -121,6 +126,43 @@ describe("TranslationLlmClient", () => {
 				attempt += 1;
 				if (attempt === 1) {
 					return Promise.reject(new Error("transient failure"));
+				}
+				return Promise.resolve(createChatCompletionFixture("Olá mundo"));
+			});
+
+			const file = createTranslationFileFixture({ content: "Hello world" });
+			const clientWithRetry = createTestLlmClient({ retries: 1 });
+
+			const translated = await clientWithRetry.callLanguageModel(file);
+
+			expect(translated.content).toBe("Olá mundo");
+			expect(mockChatCompletionsCreate).toHaveBeenCalledTimes(2);
+		});
+
+		test("throws NoContent ApplicationError when the response has no choices", () => {
+			mockChatCompletionsCreate.mockResolvedValue({
+				...createChatCompletionFixture("unused"),
+				choices: undefined,
+				error: { code: 502, message: "Upstream timed out" },
+			} as unknown as ReturnType<typeof createChatCompletionFixture>);
+
+			const file = createTranslationFileFixture({ content: "Hello world" });
+
+			expect(llmClient.callLanguageModel(file)).rejects.toMatchObject({
+				code: ErrorCode.NoContent,
+				metadata: { providerError: { code: 502, message: "Upstream timed out" } },
+			});
+		});
+
+		test("retries a response with no choices then returns translated content", async () => {
+			let attempt = 0;
+			mockChatCompletionsCreate.mockImplementation(() => {
+				attempt += 1;
+				if (attempt === 1) {
+					return Promise.resolve({
+						...createChatCompletionFixture("unused"),
+						choices: undefined,
+					} as unknown as ReturnType<typeof createChatCompletionFixture>);
 				}
 				return Promise.resolve(createChatCompletionFixture("Olá mundo"));
 			});
@@ -265,21 +307,19 @@ describe("TranslationLlmClient", () => {
 	});
 
 	describe("callLanguageModelSegmentBatch", () => {
-		test("returns parsed envelope for valid structured JSON", async () => {
+		test("returns the parsed envelope addressed by the ids that were sent", async () => {
 			mockChatCompletionsCreate.mockResolvedValue(
 				createChatCompletionFixture(
 					createSegmentBatchLlmJsonContent([{ segmentId: "s0", translated: "Olá mundo" }]),
 				),
 			);
-
 			const file = createTranslationFileFixture({ content: "# Hi\n\nHello world" });
 
 			const { envelope } = await llmClient.callLanguageModelSegmentBatch(file, [
-				{ segmentId: "root/paragraph#0", source: "Hello world" },
+				{ segmentId: "s0", source: "Hello world" },
 			]);
 
-			expect(envelope.items[0]?.translated).toBe("Olá mundo");
-			expect(envelope.items[0]?.segmentId).toBe("root/paragraph#0");
+			expect(envelope.items).toEqual([{ segmentId: "s0", translated: "Olá mundo" }]);
 		});
 
 		test("throws ApplicationError when finish_reason is error", () => {
@@ -301,72 +341,46 @@ describe("TranslationLlmClient", () => {
 					],
 				}),
 			);
-
 			const file = createTranslationFileFixture({ content: "# Hi\n\nHello world" });
 
 			expect(
-				llmClient.callLanguageModelSegmentBatch(file, [
-					{ segmentId: "root/paragraph#0", source: "Hello world" },
-				]),
+				llmClient.callLanguageModelSegmentBatch(file, [{ segmentId: "s0", source: "Hello world" }]),
 			).rejects.toThrow("Language model returned error finish reason");
 		});
 
-		test("follows up with missing segment ids only after a partial batch response", async () => {
-			mockChatCompletionsCreate
-				.mockResolvedValueOnce(
-					createChatCompletionFixture(
-						createSegmentBatchLlmJsonContent([{ segmentId: "s0", translated: "Olá" }]),
-					),
-				)
-				.mockResolvedValueOnce(
-					createChatCompletionFixture(
-						createSegmentBatchLlmJsonContent([{ segmentId: "s0", translated: "Mundo" }]),
-					),
-				);
-
+		test("throws a truncated failure without retrying the same payload", async () => {
+			const retryingClient = createTestLlmClient({ retries: 2 });
+			mockChatCompletionsCreate.mockResolvedValue(
+				createChatCompletionFixture({
+					choices: [
+						{
+							message: { content: '{"items": [', refusal: null, role: "assistant" },
+							finish_reason: "length",
+							index: 0,
+							logprobs: null,
+						},
+					],
+				}),
+			);
 			const file = createTranslationFileFixture({ content: "# Hi\n\nHello world" });
 
-			const { envelope } = await llmClient.callLanguageModelSegmentBatch(file, [
-				{ segmentId: "root/paragraph#0", source: "Hello" },
-				{ segmentId: "root/paragraph#1", source: "world" },
-			]);
+			const error = await retryingClient
+				.callLanguageModelSegmentBatch(file, [{ segmentId: "s0", source: "Hello world" }])
+				.catch((rejection: unknown) => rejection);
 
-			expect(envelope.items).toEqual([
-				{ segmentId: "root/paragraph#0", translated: "Olá" },
-				{ segmentId: "root/paragraph#1", translated: "Mundo" },
-			]);
-			expect(mockChatCompletionsCreate).toHaveBeenCalledTimes(2);
+			expect(getLlmOutputFailure(error)).toBe(LLM_OUTPUT_FAILURES.truncated);
+			expect(mockChatCompletionsCreate).toHaveBeenCalledTimes(1);
 		});
 
-		test("throws ApplicationError with id mismatch diagnostics when response segment ids do not match request", async () => {
-			mockChatCompletionsCreate.mockResolvedValue(
-				createChatCompletionFixture(
-					createSegmentBatchLlmJsonContent([{ segmentId: "s9", translated: "Olá" }]),
-				),
-			);
+		test("throws a structured-output failure when the response is not valid JSON", async () => {
+			mockChatCompletionsCreate.mockResolvedValue(createChatCompletionFixture("not json"));
+			const file = createTranslationFileFixture({ content: "# Hi\n\nHello world" });
 
-			const file = createTranslationFileFixture({ content: "# Hi\n\nHello" });
+			const error = await llmClient
+				.callLanguageModelSegmentBatch(file, [{ segmentId: "s0", source: "Hello world" }])
+				.catch((rejection: unknown) => rejection);
 
-			try {
-				await llmClient.callLanguageModelSegmentBatch(file, [
-					{ segmentId: "root/paragraph#0", source: "Hello" },
-				]);
-				throw new Error("expected rejection");
-			} catch (error) {
-				expect(error).toBeInstanceOf(ApplicationError);
-				if (!(error instanceof ApplicationError)) {
-					return;
-				}
-
-				expect(error.message).toBe("Segment batch response ids do not match requested segments");
-				expect(error.metadata).toMatchObject({
-					segmentBatchIdMismatch: {
-						missingIds: ["root/paragraph#0"],
-						extraIds: ["s9"],
-					},
-					recoveryOptions: [...SEGMENT_BATCH_ID_MISMATCH_RECOVERY_OPTIONS],
-				});
-			}
+			expect(getLlmOutputFailure(error)).toBe(LLM_OUTPUT_FAILURES.structuredOutput);
 		});
 	});
 });
