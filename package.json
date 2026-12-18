@@ -47,7 +47,7 @@
 		"js-tiktoken": "^1.0.21",
 		"openai": "^7.62.0",
 		"p-queue": "^10.0.0",
-		"p-retry": "^8.0.0",
+		"p-retry": "^9.0.0",
 		"pino": "^10.4.0",
 		"pretty-bytes": "^7.2.0",
 		"remark-gfm": "^4.0.1",
