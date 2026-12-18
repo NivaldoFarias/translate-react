@@ -15,7 +15,7 @@ ESLint and `tsconfig.json` (strict, `noUncheckedIndexedAccess`) enforce most for
 
 ## Types
 
-- Let TypeScript infer return types. Use `unknown` over `any`, and discriminated unions for constrained values.
+- Let TypeScript infer return types. Use discriminated unions for constrained values.
 - Name the runtime `const` and its derived `type` differently:
 
 ```typescript

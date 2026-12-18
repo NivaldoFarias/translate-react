@@ -1125,6 +1125,89 @@ describe("TranslatorService", () => {
 				expect(warnSpy).toHaveBeenCalled();
 			});
 
+			test("should dispatch segment batches concurrently", async () => {
+				const sections = Array.from(
+					{ length: 30 },
+					(_, i) => `## Section ${i + 1}\n\n${"Documentation paragraph. ".repeat(60)}`,
+				);
+				let inFlight = 0;
+				let maxInFlight = 0;
+
+				mockChatCompletionsCreate.mockImplementation(async (params: unknown) => {
+					const userContent = getUserMessageFromCompletionParams(params)?.content ?? "";
+
+					if (!isSegmentBatchUserMessage(userContent)) {
+						return createChatCompletionFixture(userContent);
+					}
+
+					const payload = JSON.parse(userContent) as {
+						items: { segmentId: string; source: string }[];
+					};
+
+					inFlight += 1;
+					maxInFlight = Math.max(maxInFlight, inFlight);
+					await new Promise((resolve) => setTimeout(resolve, 5));
+					inFlight -= 1;
+
+					return createChatCompletionFixture(
+						createSegmentBatchLlmJsonContent(
+							payload.items.map((item) => ({
+								segmentId: item.segmentId,
+								translated: item.source,
+							})),
+						),
+					);
+				});
+
+				const file = createTranslationFileFixture({ content: sections.join("\n\n") });
+				const result = await translatorService.translateContent(file);
+
+				expect(result.translationPath).toBe("segment");
+				expect(maxInFlight).toBeGreaterThan(1);
+			});
+
+			test("should fall back when one of several concurrent segment batches fails", async () => {
+				const sections = Array.from(
+					{ length: 30 },
+					(_, i) => `## Section ${i + 1}\n\n${"Documentation paragraph. ".repeat(60)}`,
+				);
+				let segmentCalls = 0;
+
+				mockChatCompletionsCreate.mockImplementation((params: unknown) => {
+					const userContent = getUserMessageFromCompletionParams(params)?.content ?? "";
+
+					if (!isSegmentBatchUserMessage(userContent)) {
+						return Promise.resolve(createChatCompletionFixture(userContent));
+					}
+
+					segmentCalls += 1;
+
+					if (segmentCalls >= 2) return Promise.reject(new Error("segment batch unavailable"));
+
+					const payload = JSON.parse(userContent) as {
+						items: { segmentId: string; source: string }[];
+					};
+
+					return Promise.resolve(
+						createChatCompletionFixture(
+							createSegmentBatchLlmJsonContent(
+								payload.items.map((item) => ({
+									segmentId: item.segmentId,
+									translated: item.source,
+								})),
+							),
+						),
+					);
+				});
+
+				const file = createTranslationFileFixture({ content: sections.join("\n\n") });
+				const warnSpy = spyOn(file.logger, "warn");
+				const result = await translatorService.translateContent(file);
+
+				expect(result.translationPath).not.toBe("segment");
+				expect(warnSpy).toHaveBeenCalled();
+			});
+
 			test("should return body unchanged when there are no translate-kind segments", async () => {
 				const codeOnlyBody = "```js\nconst x = 1;\n```\n";
 

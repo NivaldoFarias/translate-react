@@ -118,6 +118,16 @@ export default defineConfig(
 		},
 	},
 	{
+		files: ["src/**/*.{ts,tsx}"],
+		rules: {
+			/**
+			 * Measured on `src/` at threshold 8: 36 functions exceed it, the worst scores are 21, 18, 18, 17.
+			 * 20 (the ESLint default) flags only `restoreInlineGroup` (21). Lower it as a ratchet.
+			 */
+			complexity: ["error", 20],
+		},
+	},
+	{
 		files: ["src/shared/**/*.{ts,tsx}"],
 		rules: {
 			"no-restricted-imports": [

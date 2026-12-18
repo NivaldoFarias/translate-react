@@ -31,8 +31,8 @@ Path-scoped standards live in `.claude/rules/` and load with the files they cove
 ## Architecture
 
 - Use Bun as package manager and runtime. Before a PR, run `bun run lint`, `bun run format:check`, `bun run type-check` and `bun test`. For changes to the translator, runner or locales, the PR's CI runs `quick` smoke for each locale (real LLM, mocked GitHub): read its drafts before calling the PR ready, and rerun a job that failed on `429 Provider returned error`.
-- `src/` has three runtimes: `app/` (translation CLI), `ci/` (GitHub Actions scripts) and `shared/`. `app` and `ci` never import each other, and `shared` imports neither. Organize by role (`services/`, `clients/`, `utils/`, `schemas/`, `constants/`, `actions/`), then by feature. Do not add buckets like `lib/`, `entries/` or `domain/`.
-- Wire service singletons only in `src/app/composition.ts`. `github/` and `locales/` never import from `services/runner/`; shared workflow types live in each service's `types.ts`.
+- `src/` has three runtimes: `app/` (translation CLI), `ci/` (GitHub Actions scripts) and `shared/`. `app` and `ci` never import each other. Organize by role (`services/`, `clients/`, `utils/`, `schemas/`, `constants/`, `actions/`), then by feature. Do not add buckets like `lib/`, `entries/` or `domain/`.
+- Wire service singletons only in `src/app/composition.ts`. Shared workflow types live in each service's `types.ts`.
 - Errors: throw `ApplicationError` (with `ErrorCode`) for domain failures and rethrow it unchanged. Let library errors bubble up. `main.ts` handles them at the top level. When a budget or limit causes the failure (retries, circuit breaker, token cap), name the constant and its value in the message or `metadata`.
 - Log with the Pino logger and structured fields: `logger.debug({ filename }, "Processing file")`. Log a caught error under the `error` key, where the logger strips headers, request and response, or spread `toSafeErrorLogFields(error)`.
 - Before writing a custom implementation of chunking, parsing, retry, caching, date handling or token counting, check for an existing library.

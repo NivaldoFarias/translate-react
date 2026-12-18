@@ -1,6 +1,9 @@
 import { describe, expect, test } from "bun:test";
 
-import { hasPendingChangesRequestedReview } from "@/app/services/runner/workflow/pull-request-review.util";
+import {
+	hasPendingChangesRequestedReview,
+	hasQualifyingApprovedReview,
+} from "@/app/services/runner/workflow/pull-request-review.util";
 
 import { createMockPullRequestReviewSnapshot } from "@tests/fixtures";
 
@@ -47,5 +50,52 @@ describe("hasPendingChangesRequestedReview", () => {
 		];
 
 		expect(hasPendingChangesRequestedReview(reviews)).toBe(false);
+	});
+});
+
+describe("hasQualifyingApprovedReview", () => {
+	test("is true when a maintainer's latest decisive review approves", () => {
+		const reviews = [createMockPullRequestReviewSnapshot({ id: 1, state: "APPROVED" })];
+
+		expect(hasQualifyingApprovedReview(reviews)).toBe(true);
+	});
+
+	test("is true when a maintainer approves and then leaves a comment-only review", () => {
+		const reviews = [
+			createMockPullRequestReviewSnapshot({ id: 1, state: "APPROVED" }),
+			createMockPullRequestReviewSnapshot({
+				id: 2,
+				state: "COMMENTED",
+				submittedAt: new Date("2026-06-16T02:18:04Z"),
+			}),
+		];
+
+		expect(hasQualifyingApprovedReview(reviews)).toBe(true);
+	});
+
+	test("is false when a maintainer approves and then requests changes", () => {
+		const reviews = [
+			createMockPullRequestReviewSnapshot({ id: 1, state: "APPROVED" }),
+			createMockPullRequestReviewSnapshot({
+				id: 2,
+				state: "CHANGES_REQUESTED",
+				submittedAt: new Date("2026-06-16T02:18:04Z"),
+			}),
+		];
+
+		expect(hasQualifyingApprovedReview(reviews)).toBe(false);
+	});
+
+	test("is false when a maintainer approves and then dismisses the approval", () => {
+		const reviews = [
+			createMockPullRequestReviewSnapshot({ id: 1, state: "APPROVED" }),
+			createMockPullRequestReviewSnapshot({
+				id: 2,
+				state: "DISMISSED",
+				submittedAt: new Date("2026-06-16T02:18:04Z"),
+			}),
+		];
+
+		expect(hasQualifyingApprovedReview(reviews)).toBe(false);
 	});
 });

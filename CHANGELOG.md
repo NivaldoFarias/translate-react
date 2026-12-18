@@ -4,6 +4,18 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [S
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-18
+
+### Changed
+
+- Segment batches for one file are translated in parallel instead of one after another, within the existing `MAX_LLM_CONCURRENCY` and `LLM_MAX_REQUESTS_PER_MINUTE` limits. The largest smoke fixture now translates in about 3 minutes instead of about 15, and a `quick` smoke job takes about 6 minutes instead of 16–20.
+- Lint fails on functions with a cyclomatic complexity above 20 (ESLint `complexity`).
+
+### Fixed
+
+- A run stopped mid-way by the circuit breaker or an LLM account limit no longer leaves out the pull requests it already opened from the translation-progress issue. The comment is now posted with the results so far before the run fails, so the next run no longer reports those pull requests as reused.
+- A translation pull request a maintainer approved and then commented on is no longer treated as unapproved, which could close it as not translated. Comment-only reviews no longer replace an earlier approval; a later request for changes or a dismissal still does.
+
 ## [0.5.0] - 2026-12-17
 
 ### Changed
@@ -496,6 +508,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [S
 
 - README `MAX_RETRY_ATTEMPTS` default matches runtime (`3`).
 
+[0.5.1]: https://github.com/NivaldoFarias/translate-react/releases/tag/v0.5.1
 [0.5.0]: https://github.com/NivaldoFarias/translate-react/releases/tag/v0.5.0
 [0.4.0]: https://github.com/NivaldoFarias/translate-react/releases/tag/v0.4.0
 [0.3.2]: https://github.com/NivaldoFarias/translate-react/releases/tag/v0.3.2

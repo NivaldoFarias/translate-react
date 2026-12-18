@@ -263,6 +263,7 @@ export function groupInlineSegments(
  *
  * @returns Restored markdown, or `null` when the translation is rejected
  */
+// eslint-disable-next-line complexity -- measured 21; splitting the tag-validation steps is a separate refactor (#138)
 export function restoreInlineGroup(translated: string, group: InlineGroupSegment): string | null {
 	if (GLUED_TAG.test(translated) && !GLUED_TAG.test(group.sourceText)) return null;
 

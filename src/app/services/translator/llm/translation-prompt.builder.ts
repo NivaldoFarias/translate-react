@@ -29,7 +29,7 @@ export interface BuildMarkdownDocumentPromptParams {
 }
 
 /**
- * Builds system prompts for markdown body and frontmatter batch LLM calls.
+ * Builds system prompts for markdown document, frontmatter batch and segment batch LLM calls.
  */
 export class TranslationPromptBuilder {
 	private readonly componentLogger = baseLogger.child({
@@ -51,7 +51,7 @@ export class TranslationPromptBuilder {
 	 * Builds the system prompt for an LLM translation call.
 	 *
 	 * @param params Prompt inputs including file, slice progress, and translation guidelines
-	 * @param systemPromptKind Document translation vs batched YAML metadata JSON
+	 * @param systemPromptKind Which prompt to build: full markdown document, frontmatter batch or segment batch
 	 *
 	 * @returns The system prompt string
 	 */
