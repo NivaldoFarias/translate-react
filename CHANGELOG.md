@@ -4,6 +4,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [S
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-18
+
 ### Changed
 
 - Segment batches for one file are translated in parallel instead of one after another, within the existing `MAX_LLM_CONCURRENCY` and `LLM_MAX_REQUESTS_PER_MINUTE` limits. The largest smoke fixture now translates in about 3 minutes instead of about 15, and a `quick` smoke job takes about 6 minutes instead of 16–20.
@@ -506,6 +508,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [S
 
 - README `MAX_RETRY_ATTEMPTS` default matches runtime (`3`).
 
+[0.5.1]: https://github.com/NivaldoFarias/translate-react/releases/tag/v0.5.1
 [0.5.0]: https://github.com/NivaldoFarias/translate-react/releases/tag/v0.5.0
 [0.4.0]: https://github.com/NivaldoFarias/translate-react/releases/tag/v0.4.0
 [0.3.2]: https://github.com/NivaldoFarias/translate-react/releases/tag/v0.3.2
