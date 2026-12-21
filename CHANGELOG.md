@@ -4,6 +4,10 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [S
 
 ## [Unreleased]
 
+### Fixed
+
+- `pt-br` drafts could translate the product name "React Compiler" and wrote "Solução de Problemas" with a capital P, against the locale's sentence-case headings. The prompt now keeps "React Compiler" in English and no longer asks for the capital P.
+
 ## [0.5.1] - 2026-12-18
 
 ### Changed

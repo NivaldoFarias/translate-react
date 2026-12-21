@@ -29,11 +29,10 @@ const ptBrFencedCodeRulesSection: LocalePromptRuleSection = {
 const ptBrTerminologyRulesSection: LocalePromptRuleSection = {
 	heading: "TERMINOLOGY (pt-br.react.dev)",
 	bullets: [
-		'Apply upstream `GLOSSARY.md` terms consistently in every section and chunk (e.g. "reset" → "redefinir", not "resetar"; "troubleshooting" → "Solução de Problemas" with capital P in headings).',
-		'"troubleshooting" in headings: use "Solução de Problemas", not "Solução de problemas".',
+		'Apply upstream `GLOSSARY.md` terms consistently in every section and chunk (e.g. "reset" → "redefinir", not "resetar").',
 		'"reset" / "resetting": use "redefinir", never "resetar" or "resetou".',
 		'"opt-out" means opting out of a feature: use "desativar" or keep "opt-out"; never "otimizar para fora".',
-		'Keep official product names in English when cited: "React Server Components", "React Flight" / "Flight" (never "Voo"), "Effect Event" (prefer "Evento de Effect" or English; never "Evento de Efeito").',
+		'Keep official product names in English when cited: "React Server Components", "React Compiler", "React Flight" / "Flight" (never "Voo"), "Effect Event" (prefer "Evento de Effect" or English; never "Evento de Efeito").',
 		'Use one Portuguese rendering per English concept in the same file (do not mix "lógica" and "lógica de conexão" for "wiring"; pick one form for "Effect Event" throughout).',
 	],
 };
