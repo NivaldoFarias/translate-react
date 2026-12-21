@@ -74,7 +74,7 @@
 		"@typescript/native": "npm:typescript@^7.0.2",
 		"eslint": "^10.17.0",
 		"eslint-config-prettier": "^10.2.0",
-		"eslint-plugin-jsdoc": "^65.8.3",
+		"eslint-plugin-jsdoc": "^65.8.7",
 		"eslint-plugin-yml": "^3.10.1",
 		"fast-check": "^5.0.1",
 		"github-actionlint": "^1.7.12",
