@@ -4,6 +4,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [S
 
 ## [Unreleased]
 
+## [0.5.2] - 2026-12-22
+
 ### Fixed
 
 - `pt-br` drafts could translate the product name "React Compiler" and wrote "Solução de Problemas" with a capital P, against the locale's sentence-case headings. The prompt now keeps "React Compiler" in English and no longer asks for the capital P.
@@ -512,6 +514,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [S
 
 - README `MAX_RETRY_ATTEMPTS` default matches runtime (`3`).
 
+[0.5.2]: https://github.com/NivaldoFarias/translate-react/releases/tag/v0.5.2
 [0.5.1]: https://github.com/NivaldoFarias/translate-react/releases/tag/v0.5.1
 [0.5.0]: https://github.com/NivaldoFarias/translate-react/releases/tag/v0.5.0
 [0.4.0]: https://github.com/NivaldoFarias/translate-react/releases/tag/v0.4.0
