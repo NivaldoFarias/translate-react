@@ -112,7 +112,7 @@ export class ChunksManager {
 	/**
 	 * Completion token cap sent as `max_completion_tokens` on every chat completion.
 	 *
-	 * @returns {@link env.MAX_TOKENS} until model limits are applied, then the provider's cap
+	 * @returns `env.MAX_TOKENS` until model limits are applied, then the provider's cap
 	 */
 	public getCompletionTokenCap(): number {
 		return this.maxCompletionTokensPerResponse;
