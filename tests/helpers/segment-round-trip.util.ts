@@ -1,13 +1,16 @@
+import type { SegmentBatchTransport } from "@/app/services/translator/llm/segment-batch.translator";
 import type { SegmentExtractionResult } from "@/app/services/translator/markdown/segments/types";
 
+import { ChunksManager } from "@/app/services/translator/chunking";
+import { LlmUsageMeter } from "@/app/services/translator/llm-usage-meter";
+import { SegmentBatchTranslator } from "@/app/services/translator/llm/segment-batch.translator";
+import { SegmentBodyTranslator } from "@/app/services/translator/llm/segment-body.translator";
 import { splitLeadingYamlFrontmatter } from "@/app/services/translator/markdown/frontmatter";
 import {
 	extractSegments,
-	extractTranslatableBodySegments,
 	filterTranslatableSegments,
 } from "@/app/services/translator/markdown/segments/extract-segments.util";
 import { reinsertSegments } from "@/app/services/translator/markdown/segments/reinsert-segments.util";
-import { sanitizeSegmentTranslation } from "@/app/services/translator/postprocess/translation-output-cleanup";
 import { TranslationFile } from "@/app/services/translator/translation-file";
 
 /**
@@ -41,42 +44,46 @@ export function mockTranslateSegments(source: string) {
 }
 
 /**
- * Applies production segment cleanup and sanitization before reinsertion.
+ * Translates a markdown body through the production segment path ({@link SegmentBodyTranslator}),
+ * with `translate` standing in for the model. Inline grouping, batching, cleanup and group
+ * restoration all run as they do in production.
  *
- * @param source Original markdown body
- * @param translate Callback that maps each translatable segment source to model output
+ * @param source Original markdown, optionally with leading YAML frontmatter (kept as is)
+ * @param translate Maps each segment source sent to the model to its translation
  *
- * @returns The mock-translated document using the production segment cleanup path
+ * @returns The translated document
  */
-export function mockTranslateWithProductionCleanup(
+export async function mockTranslateWithProductionCleanup(
 	source: string,
-	translate: (segmentSource: string, segmentPath: string) => string,
+	translate: (segmentSource: string) => string,
 ) {
 	const normalized = source.replace(/\r\n/g, "\n");
 	const { block, rest } = splitLeadingYamlFrontmatter(normalized);
-	const extraction = extractTranslatableBodySegments(rest);
-	const translations: Record<string, string> = {};
-	const file = new TranslationFile(
-		source,
-		"test.md",
-		"src/content/test.md",
-		"sha",
-		undefined,
-		"en",
-	);
+	const transport: SegmentBatchTransport = {
+		callLanguageModelSegmentBatch: (_file, items) =>
+			Promise.resolve({
+				envelope: {
+					items: items.map((item) => ({
+						segmentId: item.segmentId,
+						translated: translate(item.source),
+					})),
+				},
+				usage: null,
+				completionContext: {},
+			}),
+	};
+	const translator = new SegmentBodyTranslator({
+		batchTranslator: new SegmentBatchTranslator(transport),
+		chunks: new ChunksManager("test-model"),
+	});
+	const file = new TranslationFile(rest, "test.md", "src/content/test.md", "sha", undefined, "en");
 
-	for (const segment of filterTranslatableSegments(extraction.segments)) {
-		translations[segment.id] = sanitizeSegmentTranslation(
-			translate(segment.sourceText, segment.path),
-			segment.sourceText,
-			segment.path,
-			file,
-		);
+	const result = await translator.translate(file, new LlmUsageMeter());
+	if (result.path === "ineligible") {
+		throw new Error(`Segment extraction unsafe: ${result.parseWarnings.join("; ")}`);
 	}
 
-	const translatedBody = reinsertSegments(rest, translations, extraction.segments);
-
-	return block ? `${block}${translatedBody}` : translatedBody;
+	return block ? `${block}${result.text}` : result.text;
 }
 
 /**

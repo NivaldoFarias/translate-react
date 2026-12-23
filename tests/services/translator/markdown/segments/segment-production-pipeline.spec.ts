@@ -33,9 +33,9 @@ function suffixMockTranslate(text: string) {
 describe("segment production cleanup pipeline", () => {
 	test.each(BODY_FIXTURE_IDS.map((fixtureId) => [fixtureId] as const))(
 		"fixture %s round-trips without structural blocking failures",
-		(fixtureId: string) => {
+		async (fixtureId: string) => {
 			const source = loadSegmentFixture(fixtureId);
-			const output = mockTranslateWithProductionCleanup(source, suffixMockTranslate);
+			const output = await mockTranslateWithProductionCleanup(source, suffixMockTranslate);
 			const issues = collectPostTranslationValidationIssues(source, output);
 			const { blocking } = partitionPostTranslationValidationIssues(issues);
 
@@ -45,16 +45,16 @@ describe("segment production cleanup pipeline", () => {
 		},
 	);
 
-	test("hydrateRoot excerpt round-trips without duplicated heading markers", () => {
-		const output = mockTranslateWithProductionCleanup(hydrateRootMd, suffixMockTranslate);
+	test("hydrateRoot excerpt round-trips without duplicated heading markers", async () => {
+		const output = await mockTranslateWithProductionCleanup(hydrateRootMd, suffixMockTranslate);
 
 		expect(output).not.toMatch(/##\s+##/);
 		expect(output).not.toMatch(/\S\{\/\*/);
 	});
 
-	test("duplicate heading markers in segment output are sanitized", () => {
+	test("duplicate heading markers in segment output are sanitized", async () => {
 		const source = "## How to migrate {/*how-to-migrate*/}\n\nBody.";
-		const output = mockTranslateWithProductionCleanup(source, (text) =>
+		const output = await mockTranslateWithProductionCleanup(source, (text) =>
 			text.trim() === "How to migrate" ? "## Como migrar" : text,
 		);
 
@@ -63,9 +63,9 @@ describe("segment production cleanup pipeline", () => {
 		expect(collectPostTranslationValidationIssues(source, output)).toEqual([]);
 	});
 
-	test("link label spacing survives variable-length translations", () => {
+	test("link label spacing survives variable-length translations", async () => {
 		const source = "Written by [Matt Carroll](https://example.com) and team.";
-		const output = mockTranslateWithProductionCleanup(source, (text) =>
+		const output = await mockTranslateWithProductionCleanup(source, (text) =>
 			text.includes("[") ? text : text.replace("Written by", "Escrito por"),
 		);
 

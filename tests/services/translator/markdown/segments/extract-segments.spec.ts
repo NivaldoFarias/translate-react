@@ -106,18 +106,18 @@ describe("markdown segment extraction", () => {
 		expect(outputUrls).toEqual(sourceUrls);
 	});
 
-	test("link guard fires on simulated bad full-body but not segment freeze", () => {
+	test("link guard fires on simulated bad full-body but not segment freeze", async () => {
 		const source = loadSegmentFixture("S2");
-		const rows = simulateGuardOutcomes(source);
+		const rows = await simulateGuardOutcomes(source);
 		const linkRow = rows.find((row) => row.guardId === "markdownLinksPreserved");
 
 		expect(linkRow?.firesOnSimulatedBadFullBody).toBe(true);
 		expect(linkRow?.preventedBySegmentFreeze).toBe(true);
 	});
 
-	test("fence identifier guard fires on simulated bad full-body but not segment freeze", () => {
+	test("fence identifier guard fires on simulated bad full-body but not segment freeze", async () => {
 		const source = loadSegmentFixture("S3");
-		const rows = simulateGuardOutcomes(source);
+		const rows = await simulateGuardOutcomes(source);
 		const fenceRow = rows.find((row) => row.guardId === "fenceFunctionIdentifiers");
 
 		expect(fenceRow?.firesOnSimulatedBadFullBody).toBe(true);
@@ -141,17 +141,17 @@ describe("markdown segment extraction", () => {
 		expect(filterTranslatableSegments(segments).length).toBeGreaterThan(0);
 	});
 
-	test("production cleanup round-trip preserves JSX static text segments in S4", () => {
+	test("production cleanup round-trip preserves JSX static text segments in S4", async () => {
 		const source = loadSegmentFixture("S4");
-		const output = mockTranslateWithProductionCleanup(source, (text) => `${text.trim()}ü`);
+		const output = await mockTranslateWithProductionCleanup(source, (text) => `${text.trim()}ü`);
 
 		expect(output).toContain("ü");
 		expect(output).toContain("<h1>Welcome</h1>");
 	});
 
-	test("production cleanup round-trip preserves slug spacing in S6", () => {
+	test("production cleanup round-trip preserves slug spacing in S6", async () => {
 		const source = loadSegmentFixture("S6");
-		const output = mockTranslateWithProductionCleanup(source, (text) =>
+		const output = await mockTranslateWithProductionCleanup(source, (text) =>
 			text.trim() === "Reference" ? "Referência" : `${text.trim()}ü`,
 		);
 
