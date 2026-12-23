@@ -7,6 +7,11 @@ import type { SharedGitHubDependencies } from "./types";
 import { baseLogger, registerCleanup } from "@/app/utils/";
 import { toSafeErrorLogFields } from "@/shared/errors/";
 
+/** Finds the open pull request whose head is `branchName`, or `undefined` when there is none */
+export type OpenPullRequestLookup = (
+	branchName: string,
+) => Promise<{ readonly number: number } | undefined>;
+
 /**
  * Branch creation, deletion, and lifecycle management for the GitHub API.
  *
@@ -19,31 +24,17 @@ export class GitHubBranch {
 	public activeBranches = new Set<string>();
 
 	/**
-	 * Callback for cleanup operations that need access to pull request lookups.
-	 * Set by the unified service to enable cleanup functionality.
+	 * @param deps Octokit client and repository coordinates
+	 * @param findPullRequestByBranch Looks up the open pull request for a branch, used by cleanup
+	 *   to keep any branch a pull request still points at
 	 */
-	private cleanupPullRequestAccess?: {
-		findPullRequestByBranch: (branchName: string) => Promise<unknown>;
-	};
-
-	constructor(private readonly deps: SharedGitHubDependencies) {
+	constructor(
+		private readonly deps: SharedGitHubDependencies,
+		private readonly findPullRequestByBranch: OpenPullRequestLookup,
+	) {
 		registerCleanup(async () => {
 			await this.cleanup();
 		});
-	}
-
-	/**
-	 * Sets the cleanup pull request access callback.
-	 *
-	 * Called by the unified service to enable cleanup functionality.
-	 *
-	 * @param access The callback for cleanup operations that need access to pull request lookups
-	 * @param access.findPullRequestByBranch The callback to find an open pull request by branch name
-	 */
-	public setCleanupPullRequestAccess(access: {
-		findPullRequestByBranch: (branchName: string) => Promise<unknown>;
-	}): void {
-		this.cleanupPullRequestAccess = access;
 	}
 
 	/**
@@ -181,17 +172,11 @@ export class GitHubBranch {
 	 * ```
 	 */
 	protected async cleanup(): Promise<void> {
-		if (!this.cleanupPullRequestAccess) {
-			this.logger.warn("Cleanup content access not set, skipping cleanup");
-			return;
-		}
-
 		const branchesToCheck = Array.from(this.activeBranches);
 
 		for (const branch of branchesToCheck) {
 			try {
-				const pr = (await this.cleanupPullRequestAccess.findPullRequestByBranch(branch)) as
-					{ number: number } | undefined;
+				const pr = await this.findPullRequestByBranch(branch);
 
 				if (pr) {
 					this.logger.info(

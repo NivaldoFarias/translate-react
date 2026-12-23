@@ -61,7 +61,7 @@ export class GitHubService {
 	private readonly progressIssue: GitHubProgressIssue;
 
 	/**
-	 * Wires the composed GitHub sub-services and binds branch cleanup to pull request lookups.
+	 * Wires the composed GitHub sub-services; branch cleanup gets the pull request lookup.
 	 *
 	 * @param dependencies Octokit client, repository coordinates, and comment builder service
 	 */
@@ -75,11 +75,9 @@ export class GitHubService {
 		this.pullRequest = new GitHubPullRequest(shared);
 		this.progressIssue = new GitHubProgressIssue(shared, dependencies.commentBuilderService);
 		this.repository = new GitHubRepository(shared);
-		this.branch = new GitHubBranch(shared);
-
-		this.branch.setCleanupPullRequestAccess({
-			findPullRequestByBranch: this.pullRequest.findPullRequestByBranch.bind(this.pullRequest),
-		});
+		this.branch = new GitHubBranch(shared, (branchName) =>
+			this.pullRequest.findPullRequestByBranch(branchName),
+		);
 	}
 
 	// === Repository Methods ===
