@@ -15,6 +15,9 @@ export interface TranslationLlmClientDependencies {
 	/** LLM model identifier for chat completions */
 	model: string;
 
+	/** Fallback model ids sent as OpenRouter's `models` list after `model`; empty sends none */
+	fallbackModels?: readonly string[];
+
 	/** Rate limiting queue for LLM API calls */
 	queue: PQueue;
 

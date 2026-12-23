@@ -100,6 +100,62 @@ describe("OpenRouterModelLimitsService", () => {
 		});
 	});
 
+	describe("fetchSmallestLimitsForModels", () => {
+		beforeEach(() => {
+			mockFetch.mockImplementation(() =>
+				Promise.resolve({
+					ok: true,
+					status: 200,
+					json: () =>
+						Promise.resolve({
+							data: [
+								openRouterModelFixture({
+									id: "acme/model",
+									canonical_slug: "acme/model",
+									context_length: 100_000,
+									top_provider: {
+										is_moderated: false,
+										context_length: 99_000,
+										max_completion_tokens: 8192,
+									},
+								}),
+								openRouterModelFixture({
+									id: "other/model",
+									canonical_slug: "other/model",
+									context_length: 32_000,
+									top_provider: {
+										is_moderated: false,
+										context_length: 32_000,
+										max_completion_tokens: 16_384,
+									},
+								}),
+							],
+						}),
+				} as Response),
+			);
+		});
+
+		test("returns the smallest context and completion cap across the chain", async () => {
+			const result = await service.fetchSmallestLimitsForModels(
+				"https://openrouter.ai/api/v1",
+				"sk-test",
+				["acme/model", "other/model", "missing/model"],
+			);
+
+			expect(result).toEqual({ contextLength: 32_000, maxCompletionTokens: 8192 });
+		});
+
+		test("returns null when no model in the chain is in the catalog", async () => {
+			const result = await service.fetchSmallestLimitsForModels(
+				"https://openrouter.ai/api/v1",
+				"sk-test",
+				["missing/model"],
+			);
+
+			expect(result).toBeNull();
+		});
+	});
+
 	describe("fetchLimitsForModel", () => {
 		test("returns null on non-OK response", async () => {
 			mockFetch.mockImplementation(() =>

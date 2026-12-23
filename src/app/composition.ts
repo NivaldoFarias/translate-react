@@ -30,6 +30,7 @@ export const githubService = new GitHubService({ commentBuilderService });
 export const translatorService = new TranslatorService({
 	openai,
 	model: env.LLM_MODEL,
+	fallbackModels: env.LLM_FALLBACK_MODELS,
 	queue,
 	localeService,
 	languageDetectorService,

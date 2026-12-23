@@ -89,6 +89,48 @@ export class OpenRouterModelLimitsService {
 		}
 	}
 
+	/**
+	 * Returns the smallest limits across a model chain, so a request fits every model that may serve it.
+	 *
+	 * A model missing from the catalog is left out; when none is found the result is `null`.
+	 *
+	 * @param baseUrl Same `LLM_API_BASE_URL` used for chat completions
+	 * @param apiKey Bearer token (`LLM_API_KEY`)
+	 * @param modelIds Primary model first, then fallbacks
+	 *
+	 * @returns The smallest context length and completion cap found, or `null`
+	 *
+	 * @example
+	 * ```typescript
+	 * const limits = await service.fetchSmallestLimitsForModels(baseUrl, apiKey, [
+	 * 	"nvidia/nemotron-3-ultra-550b-a55b:free",
+	 * 	"z-ai/glm-5.3:free",
+	 * ]);
+	 * ```
+	 */
+	public async fetchSmallestLimitsForModels(
+		baseUrl: string,
+		apiKey: string,
+		modelIds: readonly string[],
+	): Promise<OpenRouterModelLimits | null> {
+		const found = (
+			await Promise.all(
+				modelIds.map((modelId) => this.fetchLimitsForModel(baseUrl, apiKey, modelId)),
+			)
+		).filter((limits) => limits !== null);
+
+		if (found.length === 0) return null;
+
+		const completionCaps = found
+			.map((limits) => limits.maxCompletionTokens)
+			.filter((cap) => cap !== null);
+
+		return {
+			contextLength: Math.min(...found.map((limits) => limits.contextLength)),
+			maxCompletionTokens: completionCaps.length > 0 ? Math.min(...completionCaps) : null,
+		};
+	}
+
 	private async loadModelsList(listUrl: string, apiKey: string) {
 		const response = await fetch(listUrl, {
 			headers: {
