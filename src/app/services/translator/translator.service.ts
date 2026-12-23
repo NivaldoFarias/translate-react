@@ -148,12 +148,6 @@ export class TranslatorService {
 	/** Retry configuration for LLM API calls */
 	private readonly retryConfig: RetryOptions;
 
-	/**
-	 * When OpenRouter model metadata is loaded, caps chat `max_completion_tokens` by the provider’s
-	 * own `max_completion_tokens` (and `MAX_TOKENS`). Otherwise `null` and {@link env.MAX_TOKENS} is used.
-	 */
-	private providerCompletionTokenCap: number | null = null;
-
 	public readonly services: {
 		/** Locale service for language-specific rules */
 		locale: LocaleService;
@@ -166,7 +160,8 @@ export class TranslatorService {
 	public translationGuidelines: string | null = null;
 
 	public readonly managers: {
-		chunks: ChunksManager;
+		/** Single owner of chunk and completion token limits; updated in place, never replaced */
+		readonly chunks: ChunksManager;
 		validation: PostTranslationValidationService;
 		languageCheck: TranslationLanguageCheck;
 	};
@@ -221,7 +216,7 @@ export class TranslatorService {
 				retryConfig: this.retryConfig,
 				promptBuilder: this.promptBuilder,
 				estimateInputTokens: (content) => this.managers.chunks.estimateTokenCount(content),
-				getCompletionTokenCap: () => this.providerCompletionTokenCap ?? env.MAX_TOKENS,
+				getCompletionTokenCap: () => this.managers.chunks.getCompletionTokenCap(),
 				resolveDocumentSourceLanguage: (fullMarkdown) =>
 					this.resolveDocumentSourceLanguage(fullMarkdown),
 				getTranslationGuidelines: () => this.translationGuidelines,
@@ -314,13 +309,12 @@ export class TranslatorService {
 		}
 
 		const completionCap = Math.min(env.MAX_TOKENS, limits.maxCompletionTokens ?? env.MAX_TOKENS);
-		this.providerCompletionTokenCap = completionCap;
-
 		const grossChunkInputTokens = Math.floor(
 			limits.contextLength - SYSTEM_PROMPT_TOKEN_RESERVE - completionCap,
 		);
 
 		if (grossChunkInputTokens < 256) {
+			this.managers.chunks.applyModelLimits({ maxCompletionTokensPerResponse: completionCap });
 			this.logger.warn(
 				{
 					model: this.model,
@@ -334,7 +328,10 @@ export class TranslatorService {
 			return;
 		}
 
-		this.managers.chunks = new ChunksManager(this.model, grossChunkInputTokens, completionCap);
+		this.managers.chunks.applyModelLimits({
+			maxCompletionTokensPerResponse: completionCap,
+			maxGrossChunkInputTokens: grossChunkInputTokens,
+		});
 
 		this.logger.info(
 			{

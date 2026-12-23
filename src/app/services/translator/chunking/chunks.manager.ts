@@ -52,18 +52,27 @@ export type ChunksToReassemble = Omit<ChunkingResult, "chunks"> & {
 	translated: string[];
 };
 
+/** Provider limits applied to a {@link ChunksManager} after model metadata loads. */
+export interface ModelLimitsUpdate {
+	/** Completion token cap for one chat completion */
+	maxCompletionTokensPerResponse: number;
+
+	/** Gross input token budget per chunk; omitted when the context window is too small to set one */
+	maxGrossChunkInputTokens?: number;
+}
+
 export class ChunksManager {
 	private readonly logger = baseLogger.child({ component: ChunksManager.name });
 
 	private readonly model: string;
 
-	private readonly maxGrossChunkInputTokens: number;
+	private maxGrossChunkInputTokens: number;
 
 	/**
 	 * Provider `max_completion_tokens` cap for one assistant message; used to cap chunk **input**
 	 * so a single translation call is less likely to exceed available completion budget.
 	 */
-	private readonly maxCompletionTokensPerResponse: number;
+	private maxCompletionTokensPerResponse: number;
 
 	/**
 	 * @param model LLM model id (used for tiktoken profile selection)
@@ -78,6 +87,35 @@ export class ChunksManager {
 		this.model = model;
 		this.maxGrossChunkInputTokens = maxGrossChunkInputTokens;
 		this.maxCompletionTokensPerResponse = maxCompletionTokensPerResponse;
+	}
+
+	/**
+	 * Applies provider model limits in place, so every holder of this manager (the segment path,
+	 * the full-body fallback and the LLM client's `max_completion_tokens`) reads the same budget.
+	 *
+	 * @param limits Completion cap for one response, and the gross input token budget per chunk
+	 * when the context window is large enough to set one
+	 *
+	 * @example
+	 * ```typescript
+	 * chunksManager.applyModelLimits({ maxCompletionTokensPerResponse: 4_096, maxGrossChunkInputTokens: 120_000 });
+	 * ```
+	 */
+	public applyModelLimits(limits: ModelLimitsUpdate): void {
+		this.maxCompletionTokensPerResponse = limits.maxCompletionTokensPerResponse;
+
+		if (limits.maxGrossChunkInputTokens !== undefined) {
+			this.maxGrossChunkInputTokens = limits.maxGrossChunkInputTokens;
+		}
+	}
+
+	/**
+	 * Completion token cap sent as `max_completion_tokens` on every chat completion.
+	 *
+	 * @returns {@link env.MAX_TOKENS} until model limits are applied, then the provider's cap
+	 */
+	public getCompletionTokenCap(): number {
+		return this.maxCompletionTokensPerResponse;
 	}
 
 	/**

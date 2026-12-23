@@ -4,6 +4,10 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [S
 
 ## [Unreleased]
 
+### Fixed
+
+- On OpenRouter, the full-body translation fallback sized its chunks for `MAX_TOKENS` instead of the model's own completion limit, so a page could be sent in pieces too large to translate within one reply. It now chunks for the same limit as segment batches and `max_completion_tokens`.
+
 ## [0.5.2] - 2026-12-22
 
 ### Fixed

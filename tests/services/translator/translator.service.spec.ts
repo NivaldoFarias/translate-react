@@ -187,6 +187,52 @@ describe("TranslatorService", () => {
 		});
 	});
 
+	describe("OpenRouter model limits", () => {
+		/** About 1,800 tokens: one full-body call under default limits, several under a 1,024-token cap. */
+		const longBody = Array.from(
+			{ length: 120 },
+			(_, index) =>
+				`Paragraph ${index} explains how effects synchronize a component with an external system.`,
+		).join("\n\n");
+
+		function createServiceWithCompletionCap(maxCompletionTokens: number) {
+			const limitsService = new OpenRouterModelLimitsService();
+			spyOn(limitsService, "fetchLimitsForModel").mockResolvedValue({
+				contextLength: 200_000,
+				maxCompletionTokens,
+			});
+
+			return createTestTranslatorService({ openRouterModelLimitsService: limitsService });
+		}
+
+		function forceFullBodyPath() {
+			return spyOn(segmentMarkdown, "extractTranslatableBodySegments").mockReturnValue({
+				segments: [],
+				parseWarnings: ["parse failed: simulated"],
+			});
+		}
+
+		test("full-body translation chunks for the provider completion cap applied at connectivity", async () => {
+			const service = createServiceWithCompletionCap(1_024);
+			const extractSpy = forceFullBodyPath();
+			mockChatCompletionsCreate.mockImplementation((params: unknown) => {
+				const userMessage = getUserMessageFromCompletionParams(params);
+				return Promise.resolve(createChatCompletionFixture(userMessage?.content ?? "ok"));
+			});
+			await service.testConnectivity();
+			mockChatCompletionsCreate.mockClear();
+
+			await service.translateContent(createTranslationFileFixture({ content: longBody }));
+
+			const completionCaps = mockChatCompletionsCreate.mock.calls.map(
+				([params]) => (params as { max_completion_tokens: number }).max_completion_tokens,
+			);
+			expect(completionCaps.length).toBeGreaterThan(1);
+			expect(new Set(completionCaps)).toEqual(new Set([1_024]));
+			extractSpy.mockRestore();
+		});
+	});
+
 	describe("testConnectivity", () => {
 		test("resolves when LLM returns valid response", async () => {
 			mockChatCompletionsCreate.mockResolvedValue(createChatCompletionFixture());
