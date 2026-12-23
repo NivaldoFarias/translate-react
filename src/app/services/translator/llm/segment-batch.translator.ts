@@ -6,7 +6,6 @@ import type {
 
 import type { TranslationLlmUsageSnapshot } from "./translation-llm.usage";
 
-import { isRunFatalLlmError } from "@/app/utils/llm-rate-limit.util";
 import {
 	ApplicationError,
 	ErrorCode,
@@ -15,6 +14,7 @@ import {
 } from "@/shared/errors/";
 
 import { splitSegmentBatchInHalf } from "../markdown/segments";
+import { getSegmentFailureRecovery } from "../translator-error.helpers";
 import { SEGMENT_BATCH_MAX_PARTIAL_FOLLOW_UP_ROUNDS } from "../translator.constants";
 
 import {
@@ -150,6 +150,10 @@ export class SegmentBatchTranslator {
 	/**
 	 * Translates every segment in `items`.
 	 *
+	 * Unusable model output splits the batch and then retries items one at a time. Other failures
+	 * (a rejected request, an exhausted transport error, a run-fatal account error) are rethrown
+	 * at once: see {@link getSegmentFailureRecovery}.
+	 *
 	 * @param file Logical document being translated, for prompts and logs
 	 * @param items Segment ids and source strings, in document order
 	 * @param recordUsage Called with the usage of each model call as it completes
@@ -157,7 +161,7 @@ export class SegmentBatchTranslator {
 	 * @returns Translated text keyed by segment id, one entry per item
 	 *
 	 * @throws {ApplicationError} When a single segment still fails after per-segment retry
-	 * @throws {APIError} When the transport gives up, e.g. auth failures or exhausted credit
+	 * @throws {APIError} When the transport gives up, e.g. a 400, exhausted retries or no credit
 	 *
 	 * @example
 	 * ```typescript
@@ -177,7 +181,7 @@ export class SegmentBatchTranslator {
 		try {
 			return await this.translateSplittingOnFailure(file, items, recordUsage);
 		} catch (error) {
-			if (isRunFatalLlmError(error)) throw error;
+			if (!getSegmentFailureRecovery(error).perItem) throw error;
 
 			file.logger.warn(
 				{
@@ -221,7 +225,7 @@ export class SegmentBatchTranslator {
 		} catch (error) {
 			const failure = getLlmOutputFailure(error);
 
-			if (items.length <= 1 || failure === undefined) throw error;
+			if (items.length <= 1 || !getSegmentFailureRecovery(error).split) throw error;
 
 			const [firstHalf, secondHalf] = splitSegmentBatchInHalf(items);
 

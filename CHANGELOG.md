@@ -4,6 +4,14 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [S
 
 ## [Unreleased]
 
+### Changed
+
+- A segment batch that fails with a rejected request (HTTP 400) or a transport error that outlasted its retries is no longer retried one segment at a time. A 400 fails the page at once, and a transport failure goes straight to the full-body fallback. Retrying each segment is kept for unusable model output.
+
+### Fixed
+
+- A reply cut off at the completion token limit with no content was retried as "no content" with the same budget, instead of splitting the segment batch or re-chunking. Truncation is now detected first on every path, and a truncated frontmatter reply stops retrying like the other two.
+
 ## [0.5.2] - 2026-12-22
 
 ### Fixed

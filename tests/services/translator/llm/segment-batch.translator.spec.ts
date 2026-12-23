@@ -200,18 +200,18 @@ describe("SegmentBatchTranslator", () => {
 			expect(translations.get(BETA.segmentId)).toBe("Beta. [pt]");
 		});
 
-		test("retries segments one at a time after a failure that splitting cannot fix", async () => {
-			const { transport, requests } = createFakeTransport(
-				new Error("socket hang up"),
-				translateAll,
-			);
+		test("rethrows a transport failure without retrying items one at a time", async () => {
+			const transportError = new Error("socket hang up");
+			const { transport, requests } = createFakeTransport(transportError, translateAll);
 			const translator = new SegmentBatchTranslator(transport);
 			const file = createTranslationFileFixture();
 
-			const translations = await translator.translate(file, [ALPHA, BETA], recordUsage);
+			const outcome = await translator
+				.translate(file, [ALPHA, BETA], recordUsage)
+				.catch((error: unknown) => error);
 
-			expect(requests.map((items) => items.length)).toEqual([2, 1, 1]);
-			expect(translations.size).toBe(2);
+			expect(outcome).toBe(transportError);
+			expect(requests).toHaveLength(1);
 		});
 
 		test.each([
@@ -222,9 +222,10 @@ describe("SegmentBatchTranslator", () => {
 				"Rate limit exceeded: free-models-per-day.",
 			],
 			["the API key is rejected", StatusCodes.UNAUTHORIZED, "No auth credentials found"],
+			["the provider rejects the request", StatusCodes.BAD_REQUEST, "Bad request"],
 		])("skips the per-item retry when %s", async (_name, status, message) => {
-			const runFatalError = createOpenAIApiErrorFixture({ status, error: { message } });
-			const { transport, requests } = createFakeTransport(runFatalError);
+			const unrecoverableError = createOpenAIApiErrorFixture({ status, error: { message } });
+			const { transport, requests } = createFakeTransport(unrecoverableError);
 			const translator = new SegmentBatchTranslator(transport);
 			const file = createTranslationFileFixture();
 
@@ -232,7 +233,7 @@ describe("SegmentBatchTranslator", () => {
 				.translate(file, [ALPHA, BETA], recordUsage)
 				.catch((error: unknown) => error);
 
-			expect(outcome).toBe(runFatalError);
+			expect(outcome).toBe(unrecoverableError);
 			expect(requests).toHaveLength(1);
 		});
 

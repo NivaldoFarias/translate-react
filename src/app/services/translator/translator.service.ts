@@ -65,7 +65,7 @@ import {
 	sanitizeSegmentTranslation,
 } from "./postprocess/translation-output-cleanup";
 import { TranslationFile } from "./translation-file";
-import { isSegmentTranslationLegacyFallbackEligible } from "./translator-error.helpers";
+import { getSegmentFailureRecovery } from "./translator-error.helpers";
 import { SEGMENT_BATCH_MAX_ITEMS_PER_BATCH } from "./translator.constants";
 import { PostTranslationValidationService } from "./validation/post-translation-validation.service";
 import { TranslationLanguageCheck } from "./validation/translation-language-check";
@@ -730,7 +730,7 @@ export class TranslatorService {
 			);
 			return { text: translated, path: "segment" };
 		} catch (error) {
-			if (!isSegmentTranslationLegacyFallbackEligible(error)) {
+			if (!getSegmentFailureRecovery(error).legacyFallback) {
 				throw error;
 			}
 
