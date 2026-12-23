@@ -62,6 +62,28 @@ const envSchema = z.object({
 	/** The LLM model to use */
 	LLM_MODEL: optionalEnvString(envDefaults.LLM_MODEL),
 
+	/**
+	 * Comma-separated fallback model ids, tried in order when `LLM_MODEL` returns an error.
+	 *
+	 * OpenRouter only: when set, every request carries OpenRouter's `models` list
+	 * (`[LLM_MODEL, ...fallbacks]`) and OpenRouter moves to the next model on errors such as a 503
+	 * or a rate limit. Empty (the default) sends requests without a `models` list.
+	 *
+	 * @example "z-ai/glm-5.3:free,google/gemini-3.1-flash-lite"
+	 */
+	LLM_FALLBACK_MODELS: z.preprocess(
+		(value) => (Array.isArray(value) ? value.join(",") : emptyEnvValueToUndefined(value)),
+		z
+			.string()
+			.optional()
+			.transform((value) =>
+				(value ?? "")
+					.split(",")
+					.map((model) => model.trim())
+					.filter((model) => model.length > 0),
+			),
+	),
+
 	/** The OpenAI/OpenRouter/etc API base URL */
 	LLM_API_BASE_URL: z.url().default(envDefaults.LLM_API_BASE_URL),
 
@@ -123,6 +145,17 @@ const envSchema = z.object({
 	 * timeout, it will be aborted and throw an error.
 	 */
 	GH_REQUEST_TIMEOUT: z.coerce.number().positive().default(envDefaults.GH_REQUEST_TIMEOUT),
+
+	/**
+	 * Timeout for one LLM chat completion request in **milliseconds**.
+	 *
+	 * A request that runs longer is aborted and retried by the caller's retry policy, so a hung
+	 * provider costs one timeout per attempt instead of the OpenAI SDK default of 10 minutes.
+	 */
+	LLM_REQUEST_TIMEOUT_MS: z.preprocess(
+		emptyEnvValueToUndefined,
+		z.coerce.number().int().positive().default(envDefaults.LLM_REQUEST_TIMEOUT_MS),
+	),
 
 	/** Maximum p-retry attempts per LLM chat completion on transient API errors */
 	MAX_RETRY_ATTEMPTS: z.coerce.number().positive().default(envDefaults.MAX_RETRY_ATTEMPTS),

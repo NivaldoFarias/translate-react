@@ -5,6 +5,7 @@ import type { TranslationLlmClientDependencies } from "@/app/services/translator
 import { localeService } from "@/app/composition";
 import { TranslationLlmClient } from "@/app/services/translator/llm/translation-llm.client";
 import { TranslationPromptBuilder } from "@/app/services/translator/llm/translation-prompt.builder";
+import { baseLogger } from "@/app/utils/";
 import {
 	ApplicationError,
 	ErrorCode,
@@ -28,7 +29,7 @@ import {
 
 const mockChatCompletionsCreate = createChatCompletionsMock();
 
-function createTestLlmClient(overrides?: { retries?: number }) {
+function createTestLlmClient(overrides?: { retries?: number; fallbackModels?: string[] }) {
 	const languageDetector = createMockLanguageDetectorService();
 	const promptBuilder = new TranslationPromptBuilder(
 		languageDetector as unknown as ConstructorParameters<typeof TranslationPromptBuilder>[0],
@@ -38,6 +39,7 @@ function createTestLlmClient(overrides?: { retries?: number }) {
 	return new TranslationLlmClient({
 		openai: createMockOpenAI(mockChatCompletionsCreate),
 		model: "test-model",
+		fallbackModels: overrides?.fallbackModels,
 		queue: createMockQueue(),
 		retryConfig: {
 			retries: overrides?.retries ?? 0,
@@ -60,6 +62,27 @@ describe("TranslationLlmClient", () => {
 	beforeEach(() => {
 		mockChatCompletionsCreate.mockClear();
 		llmClient = createTestLlmClient();
+	});
+
+	describe("fallback models", () => {
+		test("sends OpenRouter's models list with the primary model first", async () => {
+			const client = createTestLlmClient({ fallbackModels: ["z-ai/glm-5.3:free", "acme/paid"] });
+			mockChatCompletionsCreate.mockResolvedValue(createChatCompletionFixture("ok"));
+
+			await client.pingLanguageModel(baseLogger);
+
+			expect(mockChatCompletionsCreate.mock.calls[0]?.[0]).toMatchObject({
+				model: "test-model",
+				models: ["test-model", "z-ai/glm-5.3:free", "acme/paid"],
+			});
+		});
+
+		test("sends no models list when no fallback is configured", async () => {
+			mockChatCompletionsCreate.mockResolvedValue(createChatCompletionFixture("ok"));
+			await llmClient.pingLanguageModel(baseLogger);
+
+			expect(mockChatCompletionsCreate.mock.calls[0]?.[0]).not.toHaveProperty("models");
+		});
 	});
 
 	describe("isLLMResponseValid", () => {

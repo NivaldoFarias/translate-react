@@ -113,6 +113,8 @@ jobs:
           log-level: ${{ vars.LOG_LEVEL }}
           log-to-console: ${{ vars.LOG_TO_CONSOLE }}
           llm-model: ${{ vars.LLM_MODEL }}
+          llm-fallback-models: ${{ vars.LLM_FALLBACK_MODELS }}
+          llm-request-timeout-ms: ${{ vars.LLM_REQUEST_TIMEOUT_MS }}
           llm-api-base-url: ${{ vars.LLM_API_BASE_URL }}
           max-retry-attempts: ${{ vars.MAX_RETRY_ATTEMPTS }}
           max-llm-concurrency: ${{ vars.MAX_LLM_CONCURRENCY }}
@@ -165,6 +167,8 @@ jobs:
           log-level: ${{ vars.LOG_LEVEL }}
           log-to-console: ${{ vars.LOG_TO_CONSOLE }}
           llm-model: ${{ vars.LLM_MODEL }}
+          llm-fallback-models: ${{ vars.LLM_FALLBACK_MODELS }}
+          llm-request-timeout-ms: ${{ vars.LLM_REQUEST_TIMEOUT_MS }}
           llm-api-base-url: ${{ vars.LLM_API_BASE_URL }}
           max-retry-attempts: ${{ vars.MAX_RETRY_ATTEMPTS }}
           max-llm-concurrency: ${{ vars.MAX_LLM_CONCURRENCY }}
