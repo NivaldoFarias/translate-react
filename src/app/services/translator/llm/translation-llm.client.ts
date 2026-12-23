@@ -26,6 +26,7 @@ import {
 	segmentBatchTranslationEnvelopeSchema,
 } from "@/app/services/translator/translator-segment-batch.schema";
 import {
+	baseLogger,
 	buildOpenRouterRunUserId,
 	getRateLimitResetWaitMs,
 	isLlmCreditExhaustedError,
@@ -86,6 +87,25 @@ function rejectProviderFinishReasonErrors(
 }
 
 /**
+ * Returns whether two model ids name the same model, ignoring a variant suffix such as `:free`.
+ *
+ * @param left Model id, for example from a completion's `model` field
+ * @param right Configured model id
+ *
+ * @returns `true` when both ids match without their variant suffix
+ *
+ * @example
+ * ```typescript
+ * isSameModel("z-ai/glm-5.3", "z-ai/glm-5.3:free"); // true
+ * ```
+ */
+function isSameModel(left: string, right: string) {
+	const withoutVariant = (model: string) => model.replace(/:[^/]+$/, "");
+
+	return withoutVariant(left) === withoutVariant(right);
+}
+
+/**
  * OpenAI transport for markdown, frontmatter and segment batch translation completions.
  *
  * Owns rate-limited chat completion calls, retries, and shared API error handling.
@@ -93,6 +113,8 @@ function rejectProviderFinishReasonErrors(
 export class TranslationLlmClient {
 	private readonly openai: OpenAI;
 	private readonly model: string;
+	private readonly fallbackModels: readonly string[];
+	private readonly logger = baseLogger.child({ component: TranslationLlmClient.name });
 	private readonly queue: TranslationLlmClientDependencies["queue"];
 	private readonly retryConfig: TranslationLlmClientDependencies["retryConfig"];
 	private readonly promptBuilder: TranslationLlmClientDependencies["promptBuilder"];
@@ -107,6 +129,7 @@ export class TranslationLlmClient {
 	constructor(dependencies: TranslationLlmClientDependencies) {
 		this.openai = dependencies.openai;
 		this.model = dependencies.model;
+		this.fallbackModels = dependencies.fallbackModels ?? [];
 		this.queue = dependencies.queue;
 		this.retryConfig = dependencies.retryConfig;
 		this.promptBuilder = dependencies.promptBuilder;
@@ -165,6 +188,48 @@ export class TranslationLlmClient {
 	}
 
 	/**
+	 * Adds OpenRouter's `models` list (`[model, ...fallbackModels]`) when fallbacks are configured.
+	 *
+	 * OpenRouter tries the listed models in order and moves on when one returns an error.
+	 *
+	 * @param params Chat completion parameters for the primary model
+	 *
+	 * @returns `params` unchanged without fallbacks, otherwise a copy with `models` set
+	 *
+	 * @see {@link https://openrouter.ai/docs/guides/routing/model-fallbacks|OpenRouter model fallbacks}
+	 */
+	private withFallbackModels(
+		params: OpenAI.Chat.Completions.ChatCompletionCreateParamsNonStreaming,
+	): OpenAI.Chat.Completions.ChatCompletionCreateParamsNonStreaming {
+		if (this.fallbackModels.length === 0) return params;
+
+		const withModels: OpenAI.Chat.Completions.ChatCompletionCreateParamsNonStreaming & {
+			models: string[];
+		} = { ...params, models: [params.model, ...this.fallbackModels] };
+
+		return withModels;
+	}
+
+	/**
+	 * Logs a warning when a fallback model, not `model`, served the completion.
+	 *
+	 * @param completion Chat completion whose `model` names the model that answered
+	 */
+	private warnWhenServedByFallback(completion: OpenAI.Chat.Completions.ChatCompletion) {
+		if (this.fallbackModels.length === 0) return;
+
+		const servedModel: unknown = completion.model;
+		const servedByPrimary = typeof servedModel !== "string" || isSameModel(servedModel, this.model);
+
+		if (servedByPrimary) return;
+
+		this.logger.warn(
+			{ requestedModel: this.model, servedModel, completionId: completion.id },
+			"Completion served by a fallback model",
+		);
+	}
+
+	/**
 	 * Sends one chat completion and checks that the response carries at least one choice.
 	 *
 	 * OpenRouter can answer with HTTP 200 and an `error` object instead of `choices` (for example
@@ -181,7 +246,8 @@ export class TranslationLlmClient {
 	private async createChatCompletion(
 		params: OpenAI.Chat.Completions.ChatCompletionCreateParamsNonStreaming,
 	): Promise<OpenAI.Chat.Completions.ChatCompletion> {
-		const completion = await this.openai.chat.completions.create(params);
+		const completion = await this.openai.chat.completions.create(this.withFallbackModels(params));
+		this.warnWhenServedByFallback(completion);
 		const choices: unknown = completion.choices;
 
 		if (!Array.isArray(choices) || choices.length === 0) {
