@@ -16,6 +16,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [S
 
 - A hung LLM request could block a run for about 20 minutes per attempt (the OpenAI SDK's 10-minute default plus its own retries), so a stalled free model ran smoke jobs into their 120-minute timeout. Requests now time out after `LLM_REQUEST_TIMEOUT_MS` (5 minutes by default) and retry only through `MAX_RETRY_ATTEMPTS`.
 - A reply cut off at the completion token limit with no content was retried as "no content" with the same budget, instead of splitting the segment batch or re-chunking. Truncation is now detected first on every path, and a truncated frontmatter reply stops retrying like the other two.
+- On OpenRouter, the full-body translation fallback sized its chunks for `MAX_TOKENS` instead of the model's own completion limit, so a page could be sent in pieces too large to translate within one reply. It now chunks for the same limit as segment batches and `max_completion_tokens`.
 
 ## [0.5.2] - 2026-12-22
 
