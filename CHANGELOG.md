@@ -8,9 +8,14 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [S
 
 - `LLM_FALLBACK_MODELS`: OpenRouter fallback models, tried in order when the main model returns an error. Requests are sized to fit the smallest model in the chain, and a reply served by a fallback is logged.
 
+### Changed
+
+- A segment batch that fails with a rejected request (HTTP 400) or a transport error that outlasted its retries is no longer retried one segment at a time. A 400 fails the page at once, and a transport failure goes straight to the full-body fallback. Retrying each segment is kept for unusable model output.
+
 ### Fixed
 
 - A hung LLM request could block a run for about 20 minutes per attempt (the OpenAI SDK's 10-minute default plus its own retries), so a stalled free model ran smoke jobs into their 120-minute timeout. Requests now time out after `LLM_REQUEST_TIMEOUT_MS` (5 minutes by default) and retry only through `MAX_RETRY_ATTEMPTS`.
+- A reply cut off at the completion token limit with no content was retried as "no content" with the same budget, instead of splitting the segment batch or re-chunking. Truncation is now detected first on every path, and a truncated frontmatter reply stops retrying like the other two.
 - On OpenRouter, the full-body translation fallback sized its chunks for `MAX_TOKENS` instead of the model's own completion limit, so a page could be sent in pieces too large to translate within one reply. It now chunks for the same limit as segment batches and `max_completion_tokens`.
 
 ## [0.5.2] - 2026-12-22

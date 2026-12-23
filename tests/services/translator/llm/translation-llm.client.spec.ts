@@ -260,7 +260,9 @@ describe("TranslationLlmClient", () => {
 				llmClient.callLanguageModelFrontmatterBatch(file, [
 					{ fieldKey: "description", source: "Welcome" },
 				]),
-			).rejects.toThrow("truncated frontmatter batch JSON");
+			).rejects.toMatchObject({
+				metadata: { llmOutputFailure: LLM_OUTPUT_FAILURES.truncated },
+			});
 		});
 
 		test("throws ApplicationError when finish_reason is error", () => {
@@ -405,5 +407,51 @@ describe("TranslationLlmClient", () => {
 
 			expect(getLlmOutputFailure(error)).toBe(LLM_OUTPUT_FAILURES.structuredOutput);
 		});
+	});
+
+	describe("truncated replies", () => {
+		type ClientCall = (client: TranslationLlmClient) => Promise<unknown>;
+
+		const file = createTranslationFileFixture({
+			content: "---\ndescription: Welcome\n---\n\n# Hi\n\nHello world",
+		});
+
+		test.each<[string, ClientCall]>([
+			["markdown", (client: TranslationLlmClient) => client.callLanguageModel(file, "# Hi")],
+			[
+				"frontmatter batch",
+				(client: TranslationLlmClient) =>
+					client.callLanguageModelFrontmatterBatch(file, [
+						{ fieldKey: "description", source: "Welcome" },
+					]),
+			],
+			[
+				"segment batch",
+				(client: TranslationLlmClient) =>
+					client.callLanguageModelSegmentBatch(file, [{ segmentId: "s0", source: "Hello world" }]),
+			],
+		])(
+			"%s call classifies an empty reply cut at the token limit as truncated, without retrying",
+			async (_path, call) => {
+				const retryingClient = createTestLlmClient({ retries: 2 });
+				mockChatCompletionsCreate.mockResolvedValue(
+					createChatCompletionFixture({
+						choices: [
+							{
+								message: { content: "", refusal: null, role: "assistant" },
+								finish_reason: "length",
+								index: 0,
+								logprobs: null,
+							},
+						],
+					}),
+				);
+
+				const error = await call(retryingClient).catch((rejection: unknown) => rejection);
+
+				expect(getLlmOutputFailure(error)).toBe(LLM_OUTPUT_FAILURES.truncated);
+				expect(mockChatCompletionsCreate).toHaveBeenCalledTimes(1);
+			},
+		);
 	});
 });
