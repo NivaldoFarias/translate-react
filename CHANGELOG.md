@@ -11,6 +11,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [S
 ### Fixed
 
 - A reply cut off at the completion token limit with no content was retried as "no content" with the same budget, instead of splitting the segment batch or re-chunking. Truncation is now detected first on every path, and a truncated frontmatter reply stops retrying like the other two.
+- Post-translation guards ran before the final cleanup, so when the model's reply opened with a preface such as "Here is the translation:", reviewer notices could point one line away from the text in the draft. Guards now check the exact text that ships.
 
 ## [0.5.2] - 2026-12-22
 
