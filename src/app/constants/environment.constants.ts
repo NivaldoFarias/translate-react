@@ -4,6 +4,15 @@ import type { ReactLanguageCode } from "./react-translation.constants";
 
 import { LogLevel, RuntimeEnvironment } from "./runtime.constants";
 
+/**
+ * Default LLM request timeout: 5 minutes.
+ *
+ * On 2026-12-23 the slowest successful segment batch on the free Nemotron model took just under
+ * 5 minutes, while hung requests ran into the OpenAI SDK default of 10 minutes plus 2 SDK
+ * retries, about 20 minutes per attempt, until smoke jobs hit their 120-minute timeout.
+ */
+const LLM_REQUEST_TIMEOUT_DEFAULT_MS = 300_000;
+
 /** Default values and types for the application environment schema */
 export interface EnvironmentSchemaDefaults {
 	/** Active Node runtime environment */
@@ -45,6 +54,9 @@ export interface EnvironmentSchemaDefaults {
 	/** Model id sent to the LLM provider */
 	LLM_MODEL: string;
 
+	/** Fallback model ids OpenRouter tries after `LLM_MODEL`; empty sends no `models` list */
+	LLM_FALLBACK_MODELS: string[];
+
 	/** Number of files processed per translation batch */
 	BATCH_SIZE: number;
 
@@ -62,6 +74,9 @@ export interface EnvironmentSchemaDefaults {
 
 	/** Octokit request timeout in milliseconds */
 	GH_REQUEST_TIMEOUT: number;
+
+	/** LLM chat completion request timeout in milliseconds */
+	LLM_REQUEST_TIMEOUT_MS: number;
 
 	/** Maximum concurrent in-flight LLM requests */
 	MAX_LLM_CONCURRENCY: number;
@@ -107,6 +122,7 @@ export const ENV_PLACEHOLDERS = {
 	REPO_UPSTREAM_OWNER: "reactjs",
 	REPO_UPSTREAM_NAME: "pt-br.react.dev",
 	LLM_MODEL: "openai/gpt-oss-20b:free",
+	LLM_FALLBACK_MODELS: [],
 	LLM_API_BASE_URL: "https://openrouter.ai/api/v1",
 	HEADER_APP_TITLE: `${name} v${version}`,
 	HEADER_APP_URL: homepage,
@@ -119,6 +135,7 @@ export const ENV_PLACEHOLDERS = {
 	MAX_TOKENS: 8192,
 	LOG_TO_CONSOLE: true,
 	GH_REQUEST_TIMEOUT: 30_000,
+	LLM_REQUEST_TIMEOUT_MS: LLM_REQUEST_TIMEOUT_DEFAULT_MS,
 	MAX_RETRY_ATTEMPTS: 3,
 	MAX_LLM_CONCURRENCY: 4,
 	LLM_MAX_REQUESTS_PER_MINUTE: 0,
