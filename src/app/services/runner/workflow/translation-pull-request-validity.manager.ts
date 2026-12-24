@@ -4,10 +4,19 @@ import type { PullRequestStatus } from "@/app/services/github/types";
 
 import type { RunnerServiceDependencies } from "../runner.types";
 
-import { baseLogger, getTranslationBranchNameFromPath } from "@/app/utils/";
+import { RUNNER_BOT_LOGIN } from "@/app/constants";
+import {
+	baseLogger,
+	getTranslationBranchNameFromPath,
+	isConfiguredForceRetranslatePath,
+} from "@/app/utils/";
+import { toSafeErrorLogFields } from "@/shared/errors/";
 
 /** Why an open translation pull request is not treated as workflow-complete */
 export type TranslationPullRequestInvalidReason = "no_open_pr" | "out_of_sync" | "not_translated";
+
+/** Why the runner leaves an open draft alone instead of refreshing or closing it */
+export type DraftProtectionReason = "human_edited" | "commit_lookup_failed" | "merge_state_unknown";
 
 /** Outcome of evaluating an open translation pull request for a repository path */
 export interface TranslationPullRequestValidity {
@@ -22,13 +31,21 @@ export interface TranslationPullRequestValidity {
 
 	/** Mergeability snapshot used for sync checks */
 	readonly pullRequestStatus?: PullRequestStatus;
+
+	/**
+	 * Set when the draft needs a refresh, or an operator asked for one, but shouldn't be
+	 * replaced automatically
+	 */
+	readonly protectionReason?: DraftProtectionReason;
 }
 
 /**
  * Decides whether an open translation PR already satisfies the workflow for a path.
  *
  * Valid when there is an open PR on the `translate/…` branch, fork content is in the
- * target language, and the PR is in sync with its base (no merge conflicts).
+ * target language, and the PR is in sync with its base (no merge conflicts). A draft that
+ * fails those checks still counts as valid when it is protected: it has human commits, or
+ * GitHub couldn't say whether it does or whether it conflicts.
  */
 export class TranslationPullRequestValidityManager {
 	private readonly logger = baseLogger.child({
@@ -43,11 +60,80 @@ export class TranslationPullRequestValidityManager {
 	/**
 	 * Evaluates whether translation work can be skipped for `filePath`.
 	 *
+	 * A page an operator asked for by name keeps its own validity, and `protectionReason`
+	 * only records that the run is about to replace a protected draft.
+	 *
 	 * @param filePath Repository path under `src/content/`
 	 *
 	 * @returns Validity outcome for discovery and per-file processing
 	 */
 	public async evaluate(filePath: string): Promise<TranslationPullRequestValidity> {
+		const validity = await this.evaluateDraft(filePath);
+
+		if (!validity.pullRequest) return validity;
+
+		if (isConfiguredForceRetranslatePath(filePath)) {
+			return {
+				...validity,
+				protectionReason: await this.findCommitProtection(validity.pullRequest.number),
+			};
+		}
+
+		if (validity.isValid) return validity;
+
+		const protectionReason = await this.findCommitProtection(validity.pullRequest.number);
+
+		if (!protectionReason) return validity;
+
+		this.logger.info(
+			{
+				filePath,
+				prNumber: validity.pullRequest.number,
+				protectionReason,
+				invalidReason: validity.invalidReason ?? null,
+			},
+			"Draft is protected from automatic refresh",
+		);
+
+		return {
+			isValid: true,
+			pullRequest: validity.pullRequest,
+			pullRequestStatus: validity.pullRequestStatus,
+			protectionReason,
+		};
+	}
+
+	/**
+	 * Checks whether the draft's commits rule out replacing it automatically.
+	 *
+	 * @param prNumber Pull request number on the upstream repository
+	 *
+	 * @returns Protection reason, or `undefined` when every commit is the runner's own
+	 */
+	private async findCommitProtection(prNumber: number): Promise<DraftProtectionReason | undefined> {
+		try {
+			const authors = await this.services.github.listPullRequestCommitAuthors(prNumber);
+			const hasHumanCommit = authors.some((login) => login !== RUNNER_BOT_LOGIN);
+
+			return hasHumanCommit ? "human_edited" : undefined;
+		} catch (error) {
+			this.logger.warn(
+				{ prNumber, ...toSafeErrorLogFields(error) },
+				"Could not list draft commits; leaving the draft alone",
+			);
+
+			return "commit_lookup_failed";
+		}
+	}
+
+	/**
+	 * Evaluates the open draft for `filePath` before protection is applied.
+	 *
+	 * @param filePath Repository path under `src/content/`
+	 *
+	 * @returns Validity from the draft's merge state and content
+	 */
+	private async evaluateDraft(filePath: string): Promise<TranslationPullRequestValidity> {
 		const branchName = getTranslationBranchNameFromPath(filePath);
 		const openPullRequest = await this.services.github.findPullRequestByBranch(branchName);
 
@@ -76,6 +162,15 @@ export class TranslationPullRequestValidityManager {
 				pullRequest: openPullRequest,
 				invalidReason: "out_of_sync",
 				pullRequestStatus,
+			};
+		}
+
+		if (pullRequestStatus.mergeable === null) {
+			return {
+				isValid: true,
+				pullRequest: openPullRequest,
+				pullRequestStatus,
+				protectionReason: "merge_state_unknown",
 			};
 		}
 

@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
+import { RUNNER_BOT_LOGIN } from "@/app/constants";
 import { TranslationPullRequestValidityManager } from "@/app/services/runner/workflow/translation-pull-request-validity.manager";
 
 import {
@@ -10,6 +11,7 @@ import {
 	createUntranslatedLanguageAnalysis,
 } from "@tests/fixtures";
 import { buildRunnerServiceDependencies } from "@tests/helpers/runner-dependencies.harness";
+import { useTranslationTargetPaths } from "@tests/helpers/translation-target.harness";
 import { createMockGitHubService, createMockLanguageDetectorService } from "@tests/mocks";
 
 function createValidityManager(
@@ -128,5 +130,90 @@ describe("TranslationPullRequestValidityManager", () => {
 		expect(manager.evaluate("src/content/page.md")).rejects.toThrow(
 			"Language detection failed after retries",
 		);
+	});
+
+	describe("protected drafts", () => {
+		const PAGE_PATH = "src/content/page.md";
+		const CONFLICTED = {
+			hasConflicts: true,
+			mergeable: false,
+			needsUpdate: true,
+			mergeableState: "dirty",
+		} as const;
+
+		function createProtectedDraftHarness() {
+			const github = createMockGitHubService();
+			const languageDetector = createMockLanguageDetectorService();
+
+			github.findPullRequestByBranch.mockResolvedValue(createMockPullRequestListItem(1183));
+			github.getForkFileContentAtBranch.mockResolvedValue("English prose left on the branch.");
+			languageDetector.analyzeLanguage.mockResolvedValue(createUntranslatedLanguageAnalysis());
+
+			return { github, manager: createValidityManager({ github, languageDetector }) };
+		}
+
+		test.each([
+			{ name: "a human commit", authors: [RUNNER_BOT_LOGIN, "maintainer"] },
+			{ name: "a human commit older than the bot's", authors: ["maintainer", RUNNER_BOT_LOGIN] },
+			{ name: "an author GitHub can't match", authors: [RUNNER_BOT_LOGIN, null] },
+		])("keeps a conflicted draft with $name", async ({ authors }) => {
+			const { github, manager } = createProtectedDraftHarness();
+			github.checkPullRequestStatus.mockResolvedValue(createPullRequestStatusFixture(CONFLICTED));
+			github.listPullRequestCommitAuthors.mockResolvedValue([...authors]);
+
+			const result = await manager.evaluate(PAGE_PATH);
+
+			expect(result.isValid).toBe(true);
+			expect(result.protectionReason).toBe("human_edited");
+		});
+
+		test("keeps a human-edited draft whose content isn't detected as translated", async () => {
+			const { github, manager } = createProtectedDraftHarness();
+			github.listPullRequestCommitAuthors.mockResolvedValue(["maintainer"]);
+
+			const result = await manager.evaluate(PAGE_PATH);
+
+			expect(result.isValid).toBe(true);
+			expect(result.protectionReason).toBe("human_edited");
+		});
+
+		test("keeps a conflicted draft when its commits can't be listed", async () => {
+			const { github, manager } = createProtectedDraftHarness();
+			github.checkPullRequestStatus.mockResolvedValue(createPullRequestStatusFixture(CONFLICTED));
+			github.listPullRequestCommitAuthors.mockRejectedValue(new Error("502 Bad Gateway"));
+
+			const result = await manager.evaluate(PAGE_PATH);
+
+			expect(result.isValid).toBe(true);
+			expect(result.protectionReason).toBe("commit_lookup_failed");
+		});
+
+		test("keeps a draft whose merge state GitHub hasn't computed", async () => {
+			const { github, manager } = createProtectedDraftHarness();
+			github.checkPullRequestStatus.mockResolvedValue(
+				createPullRequestStatusFixture({ mergeable: null, mergeableState: "unknown" }),
+			);
+
+			const result = await manager.evaluate(PAGE_PATH);
+
+			expect(result.isValid).toBe(true);
+			expect(result.protectionReason).toBe("merge_state_unknown");
+		});
+
+		describe("when an operator asks for the page by name", () => {
+			useTranslationTargetPaths(PAGE_PATH);
+
+			test("reports the human edits but still lets the draft be replaced", async () => {
+				const { github, manager } = createProtectedDraftHarness();
+				github.checkPullRequestStatus.mockResolvedValue(createPullRequestStatusFixture(CONFLICTED));
+				github.listPullRequestCommitAuthors.mockResolvedValue(["maintainer"]);
+
+				const result = await manager.evaluate(PAGE_PATH);
+
+				expect(result.isValid).toBe(false);
+				expect(result.invalidReason).toBe("out_of_sync");
+				expect(result.protectionReason).toBe("human_edited");
+			});
+		});
 	});
 });

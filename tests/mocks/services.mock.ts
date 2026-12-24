@@ -14,6 +14,8 @@ import type {
 	LanguageDetectorService,
 } from "@/app/services/language-detector/language-detector.service";
 
+import { RUNNER_BOT_LOGIN } from "@/app/constants";
+
 import { createGitBranchRefResponse } from "@tests/fixtures";
 
 /** Octokit `git.getRef` response used by {@link GitHubService.getBranch} */
@@ -26,6 +28,11 @@ export type MockGitHubGetBranchFn = (
 
 /** Mock signature for {@link GitHubService.checkPullRequestStatus} */
 export type MockGitHubCheckPullRequestStatusFn = (prNumber: number) => Promise<PullRequestStatus>;
+
+/** Mock signature for {@link GitHubService.listPullRequestCommitAuthors} */
+export type MockGitHubListPullRequestCommitAuthorsFn = (
+	prNumber: number,
+) => Promise<(string | null)[]>;
 
 /** Mock signature for {@link LanguageDetectorService.analyzeLanguage} */
 export type MockLanguageDetectorAnalyzeLanguageFn = (
@@ -148,6 +155,9 @@ export function createMockGitHubService() {
 				mergeableState: "clean",
 				createdBy: "test-fork-owner",
 			} satisfies PullRequestStatus),
+		),
+		listPullRequestCommitAuthors: mock<MockGitHubListPullRequestCommitAuthorsFn>(() =>
+			Promise.resolve([RUNNER_BOT_LOGIN]),
 		),
 		closePullRequest: mock(() =>
 			Promise.resolve({

@@ -1,6 +1,8 @@
 import type { PatchedRepositoryTreeItem, PullRequestStatus } from "@/app/services/github/types";
 import type { TranslationFile } from "@/app/services/translator/";
 
+import type { DraftProtectionReason } from "./workflow/translation-pull-request-validity.manager";
+
 /**
  * Tracks progress information for file processing within a batch.
  *
@@ -32,6 +34,24 @@ export interface CacheCheckResult {
 	cacheMisses: number;
 }
 
+/** Open draft that automatic runs leave alone, or that an operator's request replaced */
+export interface ProtectedDraft {
+	/** Repository path of the page */
+	path: string;
+
+	/** Upstream PR number */
+	prNumber: number;
+
+	/** PR page URL */
+	url: string;
+
+	/** Why the draft is protected */
+	reason: DraftProtectionReason;
+
+	/** Whether this run replaces it anyway, because an operator asked for the page by name */
+	isRequested: boolean;
+}
+
 /** Result of filtering files that already have open pull requests */
 export interface PrFilterResult {
 	/** Files that need content fetching (no existing PR) */
@@ -45,6 +65,9 @@ export interface PrFilterResult {
 
 	/** Queued paths that already have an open translation PR, so translating them refreshes it */
 	refreshPaths: Set<string>;
+
+	/** Protected drafts found among the candidates */
+	protectedDrafts: ProtectedDraft[];
 }
 
 /** Result of language detection over fetched file contents */

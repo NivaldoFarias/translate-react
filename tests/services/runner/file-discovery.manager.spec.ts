@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
+import { RUNNER_BOT_LOGIN } from "@/app/constants";
 import { FAIL_OPEN_REASONS } from "@/app/constants/fail-open.constants";
 import { FileDiscoveryManager } from "@/app/services/runner/workflow/file-discovery.manager";
 
@@ -37,6 +38,30 @@ describe("FileDiscoveryManager", () => {
 			const result = await manager.filterByPRs([candidate]);
 
 			expect(result.refreshPaths).toEqual(new Set(["src/content/learn/state.md"]));
+		});
+
+		test("reports a human-edited draft as protected instead of queueing it", async () => {
+			const github = createMockGitHubService();
+			github.findPullRequestByBranch.mockResolvedValue(createMockPullRequestListItem(1189));
+			github.checkPullRequestStatus.mockResolvedValue(
+				createPullRequestStatusFixture({
+					hasConflicts: true,
+					mergeable: false,
+					needsUpdate: true,
+					mergeableState: "dirty",
+				}),
+			);
+			github.listPullRequestCommitAuthors.mockResolvedValue([RUNNER_BOT_LOGIN, "maintainer"]);
+			const manager = createTestFileDiscoveryManager({ github });
+			const candidate = createRepositoryTreeItemFixture({ path: "src/content/learn/state.md" });
+
+			const result = await manager.filterByPRs([candidate]);
+
+			expect(result.filesToFetch).toHaveLength(0);
+			expect(result.refreshPaths.size).toBe(0);
+			expect(result.protectedDrafts).toMatchObject([
+				{ prNumber: 1189, reason: "human_edited", isRequested: false },
+			]);
 		});
 
 		test("does not mark a queued file without an open PR as a refresh", async () => {

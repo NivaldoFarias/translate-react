@@ -4,6 +4,10 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [S
 
 ## [Unreleased]
 
+### Fixed
+
+- A scheduled run could replace review fixes on an open draft: when the draft had merge conflicts, or GitHub hadn't worked out whether it could merge, the page was translated again over the human commits. Runs now leave a draft alone when anyone other than the bot has committed to it, or when its commits or merge state can't be checked. The run summary lists these drafts. Running the workflow with `file_path` still replaces the draft, with a warning.
+
 ## [0.6.0] - 2026-12-24
 
 ### Added

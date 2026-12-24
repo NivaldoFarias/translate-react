@@ -1,4 +1,4 @@
-import { afterAll, beforeEach, describe, expect, mock, test } from "bun:test";
+import { afterAll, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { StatusCodes } from "http-status-codes";
 
 import type { Octokit, RestEndpointMethodTypes } from "@octokit/rest";
@@ -980,6 +980,44 @@ describe("GitHubService", () => {
 				octokitMock.pulls.get.mockImplementation(() => Promise.reject(apiError));
 
 				expect(githubService.checkPullRequestStatus(1)).rejects.toThrow(apiError);
+			});
+
+			test("does not report conflicts when GitHub never computes the merge state", async () => {
+				octokitMock.pulls.get.mockImplementation(() =>
+					Promise.resolve({
+						data: {
+							number: 1,
+							mergeable: null,
+							mergeable_state: "unknown",
+							user: { login: "test-creator" },
+						},
+					}),
+				);
+				const setTimeoutSpy = spyOn(globalThis, "setTimeout").mockImplementation(((
+					callback: () => void,
+				) => {
+					callback();
+				}) as typeof setTimeout);
+
+				const status = await githubService.checkPullRequestStatus(1);
+				setTimeoutSpy.mockRestore();
+
+				expect(status.mergeable).toBeNull();
+				expect(status.hasConflicts).toBe(false);
+				expect(status.needsUpdate).toBe(false);
+			});
+		});
+
+		describe("listPullRequestCommitAuthors", () => {
+			test("returns each commit's author login, or null when GitHub can't match it", async () => {
+				octokitMock.paginate.mockResolvedValueOnce([
+					{ author: { login: "translate-react-bot[bot]" } },
+					{ author: null },
+				]);
+
+				const authors = await githubService.listPullRequestCommitAuthors(1);
+
+				expect(authors).toEqual(["translate-react-bot[bot]", null]);
 			});
 		});
 

@@ -6,6 +6,7 @@ import type { PatchedRepositoryTreeItem, PullRequestStatus } from "@/app/service
 import type {
 	CacheCheckResult,
 	LanguageDetectionResult,
+	ProtectedDraft,
 	PrFilterResult as PullRequestFilterResult,
 } from "@/app/services/runner/types";
 
@@ -87,7 +88,7 @@ export class FileDiscoveryManager {
 	 * @param repositoryTree Complete repository file tree from GitHub
 	 *
 	 * @returns Files to translate, invalid PRs by file path, paths that already have an open PR,
-	 * and per-reason fail-open counts
+	 * protected drafts, and per-reason fail-open counts
 	 *
 	 * @example
 	 * ```typescript
@@ -102,6 +103,7 @@ export class FileDiscoveryManager {
 		filesToTranslate: TranslationFile[];
 		invalidPRsByFile: Map<string, { prNumber: number; status: PullRequestStatus }>;
 		refreshPaths: Set<string>;
+		protectedDrafts: ProtectedDraft[];
 		failOpenInventory: FailOpenInventory;
 	}> {
 		this.logger.debug({ fileCount: repositoryTree.length }, "Starting file discovery pipeline");
@@ -132,7 +134,7 @@ export class FileDiscoveryManager {
 			"Stage 2/5: Cache lookup complete",
 		);
 
-		const { filesToFetch, numFilesWithPRs, invalidPRsByFile, refreshPaths } =
+		const { filesToFetch, numFilesWithPRs, invalidPRsByFile, refreshPaths, protectedDrafts } =
 			await this.filterByPRs(candidateFiles, failOpenInventory);
 		this.logger.debug(
 			{
@@ -190,7 +192,13 @@ export class FileDiscoveryManager {
 			`Translation pipeline complete: ${filesToTranslate.length} files need translation (${totalFiltered} filtered across stages)`,
 		);
 
-		return { filesToTranslate, invalidPRsByFile, refreshPaths, failOpenInventory };
+		return {
+			filesToTranslate,
+			invalidPRsByFile,
+			refreshPaths,
+			protectedDrafts,
+			failOpenInventory,
+		};
 	}
 
 	/**
@@ -274,13 +282,13 @@ export class FileDiscoveryManager {
 	 * Filters candidate files by validating open translation pull requests per path.
 	 *
 	 * Skips paths whose `translate/…` branch has an open PR, target-language content on
-	 * the fork, and a mergeable sync with base. Out-of-sync PRs are tracked in
+	 * the fork, and a mergeable sync with base, plus paths whose draft is protected. Out-of-sync PRs are tracked in
 	 * `invalidPRsByFile` for conflict messaging when a replacement PR is opened.
 	 *
 	 * @param candidateFiles Files remaining after cache check that require PR validation
 	 * @param failOpenInventory Mutable per-reason counters updated when PR validity evaluation fails open
 	 *
-	 * @returns Files to fetch, count of skipped files, map of conflicted PRs, and paths with an open PR
+	 * @returns Files to fetch, count of skipped files, map of conflicted PRs, paths with an open PR, and protected drafts
 	 */
 	public async filterByPRs(
 		candidateFiles: PatchedRepositoryTreeItem[],
@@ -288,6 +296,7 @@ export class FileDiscoveryManager {
 	): Promise<PullRequestFilterResult> {
 		const invalidPRsByFile = new Map<string, { prNumber: number; status: PullRequestStatus }>();
 		const refreshPaths = new Set<string>();
+		const protectedDrafts: ProtectedDraft[] = [];
 
 		let numFilesWithPRs = 0;
 		const filesToFetch: typeof candidateFiles = [];
@@ -299,6 +308,16 @@ export class FileDiscoveryManager {
 					`${FileDiscoveryManager.name}.${this.filterByPRs.name}.evaluate`,
 					DEFAULT_RETRY_CONFIG,
 				);
+
+				if (validity.protectionReason && validity.pullRequest) {
+					protectedDrafts.push({
+						path: file.path,
+						prNumber: validity.pullRequest.number,
+						url: validity.pullRequest.html_url,
+						reason: validity.protectionReason,
+						isRequested: isConfiguredForceRetranslatePath(file.path),
+					});
+				}
 
 				if (validity.isValid && !isConfiguredForceRetranslatePath(file.path)) {
 					numFilesWithPRs++;
@@ -373,13 +392,14 @@ export class FileDiscoveryManager {
 		this.logger.info(
 			{
 				validPRs: numFilesWithPRs,
+				protectedDrafts: protectedDrafts.length,
 				invalidPRs: invalidPRsByFile.size,
 				toFetch: filesToFetch.length,
 			},
 			`After PR filter: ${filesToFetch.length} files need content fetch`,
 		);
 
-		return { filesToFetch, numFilesWithPRs, invalidPRsByFile, refreshPaths };
+		return { filesToFetch, numFilesWithPRs, invalidPRsByFile, refreshPaths, protectedDrafts };
 	}
 
 	/**

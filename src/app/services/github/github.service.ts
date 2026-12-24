@@ -359,6 +359,17 @@ export class GitHubService {
 	}
 
 	/**
+	 * Lists the author login of each commit in a pull request.
+	 *
+	 * @param prNumber Pull request number on the upstream repository
+	 *
+	 * @returns One login per commit, or `null` where GitHub can't match the author to an account
+	 */
+	public async listPullRequestCommitAuthors(prNumber: number): Promise<(string | null)[]> {
+		return this.pullRequest.listPullRequestCommitAuthors(prNumber);
+	}
+
+	/**
 	 * Closes a pull request by number.
 	 *
 	 * @param prNumber Pull request number

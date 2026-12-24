@@ -64,6 +64,7 @@ function createReport(overrides: Partial<RunReport> = {}): RunReport {
 		statistics: createStatistics(),
 		results: createResults(),
 		failOpenByReason: NO_FAIL_OPEN,
+		protectedDrafts: [],
 		patFallbackCount: 0,
 		changesRequestedPullRequests: [],
 		...overrides,
@@ -110,6 +111,52 @@ describe("buildRunSummary", () => {
 		expect(markdown).toContain(
 			"> Run stopped early: Workflow terminated: 5 consecutive failures exceeded threshold of 5",
 		);
+	});
+
+	test("lists drafts left alone without warning about them", () => {
+		const { markdown, warnings } = buildRunSummary(
+			createReport({
+				results: [],
+				protectedDrafts: [
+					{
+						path: "src/content/blog/2025/10/01/react-19-2.md",
+						prNumber: 1189,
+						url: "https://github.com/test/test/pull/1189",
+						reason: "human_edited",
+						isRequested: false,
+					},
+				],
+			}),
+		);
+
+		expect(markdown).toContain("### Drafts left alone");
+		expect(markdown).toContain(
+			"- [#1189](https://github.com/test/test/pull/1189) `src/content/blog/2025/10/01/react-19-2.md`: has human commits",
+		);
+		expect(warnings).toEqual([]);
+	});
+
+	test("warns when a protected draft was requested by name", () => {
+		const { markdown, warnings } = buildRunSummary(
+			createReport({
+				results: [],
+				protectedDrafts: [
+					{
+						path: "src/content/learn/index.md",
+						prNumber: 7,
+						url: "https://github.com/test/test/pull/7",
+						reason: "human_edited",
+						isRequested: true,
+					},
+				],
+			}),
+		);
+
+		expect(markdown).toContain("### Protected drafts requested by name");
+		expect(markdown).not.toContain("### Drafts left alone");
+		expect(warnings).toEqual([
+			"::warning title=Protected draft requested::#7 (src/content/learn/index.md): has human commits, but this run was asked to translate it again",
+		]);
 	});
 
 	test("reports PAT fallbacks and fail-opens, warning only about the fail-opens", () => {

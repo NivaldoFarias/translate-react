@@ -11,6 +11,14 @@ export const WORKFLOW_RUNNER_REPOSITORY_HTML_BASE =
 export const WIKI_FOR_REACT_DOCS_MAINTAINERS_URL =
 	`${WORKFLOW_RUNNER_REPOSITORY_HTML_BASE}/wiki/For-React-Docs-Maintainers` as const;
 
+/**
+ * Commit author login of the runner's GitHub App.
+ *
+ * Commits made through the operator PAT fallback carry the operator's login instead, so a
+ * draft committed that way counts as human-edited.
+ */
+export const RUNNER_BOT_LOGIN = "translate-react-bot[bot]";
+
 /** Prefix of runner translation commits on fork `translate/…` branches */
 export const TRANSLATION_COMMIT_MESSAGE_PREFIX = "docs: translate ";
 

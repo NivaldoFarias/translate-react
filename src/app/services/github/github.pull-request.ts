@@ -145,6 +145,22 @@ export class GitHubPullRequest {
 	}
 
 	/**
+	 * Lists the author login of each commit in a pull request.
+	 *
+	 * @param prNumber Pull request number on the upstream repository
+	 *
+	 * @returns One login per commit, or `null` where GitHub can't match the author to an account
+	 */
+	public async listPullRequestCommitAuthors(prNumber: number): Promise<(string | null)[]> {
+		const commits = await this.deps.octokit.paginate(
+			"GET /repos/{owner}/{repo}/pulls/{pull_number}/commits",
+			{ ...this.deps.repositories.upstream, pull_number: prNumber, per_page: 100 },
+		);
+
+		return commits.map((commit) => commit.author?.login ?? null);
+	}
+
+	/**
 	 * Creates a pull request.
 	 *
 	 * @param options Pull request options
@@ -231,9 +247,9 @@ export class GitHubPullRequest {
 	/**
 	 * Checks if a pull request has merge conflicts that require refreshing its translation branch.
 	 *
-	 * Polls GitHub when `mergeable` is `null` (async computation pending) to avoid
-	 * false negatives. After exhausting retries, treats an undetermined state as
-	 * conflicted to avoid silently skipping stale PRs.
+	 * Polls GitHub when `mergeable` is `null` (async computation pending). After exhausting
+	 * retries, `mergeable` stays `null` and the PR is not reported as conflicted, so callers
+	 * can leave it alone instead of refreshing it on a guess.
 	 *
 	 * @param prNumber Pull request number to check
 	 *
@@ -258,13 +274,13 @@ export class GitHubPullRequest {
 		if (pr.mergeable === null) {
 			this.logger.warn(
 				{ prNumber, mergeableState: pr.mergeable_state },
-				"PR mergeable state still undetermined after polling, treating as conflicted",
+				"PR mergeable state still undetermined after polling",
 			);
 		}
 
 		const hasConflicts =
-			pr.mergeable === null ||
-			(!pr.mergeable && (pr.mergeable_state === "dirty" || pr.mergeable_state === "unknown"));
+			pr.mergeable === false &&
+			(pr.mergeable_state === "dirty" || pr.mergeable_state === "unknown");
 		const needsUpdate = hasConflicts;
 
 		return {
