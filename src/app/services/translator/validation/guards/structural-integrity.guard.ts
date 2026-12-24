@@ -2,6 +2,7 @@ import type { PostTranslationValidationGuard } from "../validation.types";
 
 import {
 	countMarkdownHeadings,
+	findCodeFenceMismatch,
 	findDuplicatedHeadingMarkerLines,
 	findMissingMdxSlugComments,
 } from "../analyzers/structural-integrity.analyzer";
@@ -76,5 +77,32 @@ export const headingSyntaxGuard: PostTranslationValidationGuard = (_source, tran
 		message: `Duplicated heading markers detected: ${violations.join(" | ")}`,
 		retryHint:
 			"Translate heading text only. Do not repeat markdown `#` markers that already exist outside the translatable segment.",
+	};
+};
+
+/**
+ * Rejects translations whose code fences differ from the source in number, order or info string.
+ *
+ * @param source Original markdown before translation
+ * @param translated Model output to validate
+ *
+ * @returns Guard failure with retry hint, or `null` when every fence line matches
+ */
+export const codeFencesPreservedGuard: PostTranslationValidationGuard = (source, translated) => {
+	const mismatch = findCodeFenceMismatch(source, translated);
+
+	if (!mismatch) {
+		return null;
+	}
+
+	const { sourceCount, translatedCount, sourceLine } = mismatch;
+	const location =
+		sourceLine === null ? "extra fences at the end" : `first mismatch at source line ${sourceLine}`;
+
+	return {
+		guardId: POST_TRANSLATION_GUARD_IDS.codeFencesPreserved,
+		message: `Code fences do not match the source (source ${sourceCount}, translated ${translatedCount}, ${location})`,
+		retryHint:
+			"Keep every code fence line exactly as in the source, including the language and file name after the backticks.",
 	};
 };

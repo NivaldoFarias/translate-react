@@ -12,6 +12,7 @@ import { POST_TRANSLATION_GUARD_IDS } from "./validation.constants";
 export const BLOCKING_POST_TRANSLATION_GUARD_IDS = new Set<PostTranslationGuardId>([
 	POST_TRANSLATION_GUARD_IDS.contentRatio,
 	POST_TRANSLATION_GUARD_IDS.nonEmptyContent,
+	POST_TRANSLATION_GUARD_IDS.codeFencesPreserved,
 ]);
 
 /**

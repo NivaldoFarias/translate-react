@@ -42,6 +42,7 @@ const ptBrPRBodyStrings: LocalePRBodyStrings = {
 			mdxSlugPreserved: "Slugs MDX",
 			headingCountPreserved: "Contagem de títulos",
 			headingSyntax: "Sintaxe de títulos",
+			codeFencesPreserved: "Blocos de código",
 			contentRatio: "Proporção de conteúdo",
 			nonEmptyContent: "Conteúdo vazio",
 		}),

@@ -766,28 +766,30 @@ describe("TranslatorService", () => {
 			expect(result.content).toContain("title:");
 		});
 
-		test("should warn when code blocks are lost during translation", async () => {
+		test("should reject the translation when every code block is lost", () => {
 			const sourceContent = `# Title\n\n\`\`\`javascript\nconst x = 1;\n\`\`\`\n\nText\n\n\`\`\`python\nprint("hello")\n\`\`\``;
 			const translatedContent = `# Título\n\nTexto traduzido sem blocos de código mas com tamanho similar ao fonte`;
 
 			mockChatCompletionsCreate.mockResolvedValue(createChatCompletionFixture(translatedContent));
 
 			const file = createTranslationFileFixture({ content: sourceContent });
-			const warnSpy = spyOn(file.logger, "warn");
-			await translatorService.translateContent(file);
-			expect(warnSpy).toHaveBeenCalled();
+
+			expect(translatorService.translateContent(file)).rejects.toThrow(
+				"Code fences do not match the source",
+			);
 		});
 
-		test("should warn when code block count differs significantly (>20%)", async () => {
+		test("should reject the translation when several code blocks are lost", () => {
 			const sourceContent = `# Title\n\n\`\`\`js\n1\n\`\`\`\n\n\`\`\`js\n2\n\`\`\`\n\n\`\`\`js\n3\n\`\`\`\n\n\`\`\`js\n4\n\`\`\`\n\n\`\`\`js\n5\n\`\`\``;
 			const translatedContent = `# Título\n\n\`\`\`js\n1\n\`\`\`\n\n\`\`\`js\n2\n\`\`\`\n\n\`\`\`js\n3\n\`\`\`\n\nTexto extra para manter razão`;
 
 			mockChatCompletionsCreate.mockResolvedValue(createChatCompletionFixture(translatedContent));
 
 			const file = createTranslationFileFixture({ content: sourceContent });
-			const warnSpy = spyOn(file.logger, "warn");
-			await translatorService.translateContent(file);
-			expect(warnSpy).toHaveBeenCalled();
+
+			expect(translatorService.translateContent(file)).rejects.toThrow(
+				"Code fences do not match the source",
+			);
 		});
 
 		test("should not throw Error when source has no code blocks", () => {
@@ -802,7 +804,7 @@ describe("TranslatorService", () => {
 			expect(translatorService.translateContent(file)).resolves.not.toThrow(ApplicationError);
 		});
 
-		test("should not throw Error when code block ratio is within acceptable range", () => {
+		test("should reject the translation when one of five code blocks is lost", () => {
 			const title = "Title";
 			const sourceContent = `# Title\n\n\`\`\`js\ncode1\n\`\`\`\n\n\`\`\`js\ncode2\n\`\`\`\n\n\`\`\`js\ncode3\n\`\`\`\n\n\`\`\`js\ncode4\n\`\`\`\n\n\`\`\`js\ncode5\n\`\`\``;
 			const translatedContent = `# Título\n\n\`\`\`js\ncode1\n\`\`\`\n\n\`\`\`js\ncode2\n\`\`\`\n\n\`\`\`js\ncode3\n\`\`\`\n\n\`\`\`js\ncode4\n\`\`\``;
@@ -810,7 +812,9 @@ describe("TranslatorService", () => {
 			queueOpenAiTranslationResponses(translatedContent);
 
 			const file = createTranslationFileFixture({ content: sourceContent }, title);
-			expect(translatorService.translateContent(file)).resolves.not.toThrow(ApplicationError);
+			expect(translatorService.translateContent(file)).rejects.toThrow(
+				"Code fences do not match the source",
+			);
 		});
 	});
 

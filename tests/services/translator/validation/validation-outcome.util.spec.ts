@@ -7,7 +7,7 @@ import {
 import { POST_TRANSLATION_GUARD_IDS } from "@/app/services/translator/validation/validation.constants";
 
 describe("partitionPostTranslationValidationIssues", () => {
-	test("treats contentRatio and nonEmptyContent as blocking", () => {
+	test("treats contentRatio, nonEmptyContent and codeFencesPreserved as blocking", () => {
 		const issues = [
 			{
 				guardId: POST_TRANSLATION_GUARD_IDS.contentRatio,
@@ -20,6 +20,11 @@ describe("partitionPostTranslationValidationIssues", () => {
 				retryHint: "return full document",
 			},
 			{
+				guardId: POST_TRANSLATION_GUARD_IDS.codeFencesPreserved,
+				message: "fences differ",
+				retryHint: "keep fences",
+			},
+			{
 				guardId: POST_TRANSLATION_GUARD_IDS.mdxSlugPreserved,
 				message: "slug missing",
 				retryHint: "keep slug",
@@ -28,10 +33,11 @@ describe("partitionPostTranslationValidationIssues", () => {
 
 		const { blocking, advisory } = partitionPostTranslationValidationIssues(issues);
 
-		expect(blocking).toHaveLength(2);
+		expect(blocking).toHaveLength(3);
 		expect(blocking.map((issue) => issue.guardId)).toEqual([
 			POST_TRANSLATION_GUARD_IDS.contentRatio,
 			POST_TRANSLATION_GUARD_IDS.nonEmptyContent,
+			POST_TRANSLATION_GUARD_IDS.codeFencesPreserved,
 		]);
 		expect(advisory).toEqual([
 			{ guardId: POST_TRANSLATION_GUARD_IDS.mdxSlugPreserved, hint: "keep slug" },

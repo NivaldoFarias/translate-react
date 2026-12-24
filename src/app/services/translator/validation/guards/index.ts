@@ -17,6 +17,7 @@ import { headingsPreservedGuard } from "./headings-preserved.guard";
 import { markdownLinksPreservedGuard } from "./markdown-links-preserved.guard";
 import { nonEmptyContentGuard } from "./non-empty-content.guard";
 import {
+	codeFencesPreservedGuard,
 	headingCountPreservedGuard,
 	headingSyntaxGuard,
 	mdxSlugPreservedGuard,
@@ -29,6 +30,7 @@ export const POST_TRANSLATION_VALIDATION_GUARDS = [
 	mdxSlugPreservedGuard,
 	headingCountPreservedGuard,
 	headingSyntaxGuard,
+	codeFencesPreservedGuard,
 	headingsPreservedGuard,
 	markdownLinksPreservedGuard,
 	frontmatterPreservedGuard,
