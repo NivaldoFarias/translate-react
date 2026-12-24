@@ -111,12 +111,12 @@ Body paragraph with enough text to keep the translated document within the conte
 			}).not.toThrow();
 		});
 
-		test("warns but does not throw when extra fenced blocks appear without source fences", () => {
+		test("throws when fenced blocks appear without source fences", () => {
 			const file = makeFile("Just a paragraph with no headings.");
 
 			expect(() => {
 				validation.validateTranslation(file, "Texto\n\n```\nunexpected\n```");
-			}).not.toThrow();
+			}).toThrow("Code fences do not match the source");
 		});
 	});
 

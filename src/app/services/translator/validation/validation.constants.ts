@@ -5,6 +5,7 @@ export const POST_TRANSLATION_GUARD_IDS = {
 	mdxSlugPreserved: "mdxSlugPreserved",
 	headingCountPreserved: "headingCountPreserved",
 	headingSyntax: "headingSyntax",
+	codeFencesPreserved: "codeFencesPreserved",
 	headingsPreserved: "headingsPreserved",
 	markdownLinksPreserved: "markdownLinksPreserved",
 	frontmatterPreserved: "frontmatterPreserved",
@@ -42,21 +43,6 @@ export const VALIDATION_RATIOS = {
 
 		/**
 		 * Maximum acceptable link ratio for translated content
-		 * (1.2 = 120% of original)
-		 */
-		max: 1.2,
-	},
-
-	/** Minimum acceptable code block ratio for translated content */
-	codeBlock: {
-		/**
-		 * Minimum acceptable code block ratio for translated content
-		 * (0.8 = 80% of original, i.e., >20% difference warns)
-		 */
-		min: 0.8,
-
-		/**
-		 * Maximum acceptable code block ratio for translated content
 		 * (1.2 = 120% of original)
 		 */
 		max: 1.2,

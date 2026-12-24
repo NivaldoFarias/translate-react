@@ -13,6 +13,7 @@ describe("POST_TRANSLATION_VALIDATION_GUARDS", () => {
 			"mdxSlugPreservedGuard",
 			"headingCountPreservedGuard",
 			"headingSyntaxGuard",
+			"codeFencesPreservedGuard",
 			"headingsPreservedGuard",
 			"markdownLinksPreservedGuard",
 			"frontmatterPreservedGuard",

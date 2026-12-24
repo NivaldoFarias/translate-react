@@ -40,6 +40,7 @@ const ruPRBodyStrings: LocalePRBodyStrings = {
 			mdxSlugPreserved: "MDX-slug",
 			headingCountPreserved: "Количество заголовков",
 			headingSyntax: "Синтаксис заголовков",
+			codeFencesPreserved: "Блоки кода",
 			contentRatio: "Соотношение объёма текста",
 			nonEmptyContent: "Пустой перевод",
 		}),

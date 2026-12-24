@@ -6,6 +6,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [S
 
 ### Fixed
 
+- A draft could be opened with missing or misplaced code fences, which turns code into prose for the rest of the page. It happened when provider errors pushed a page to the full-body fallback. A page whose code fences don't match the source now fails without opening a PR (`codeFencesPreserved`), and a later run can try it again.
 - A scheduled run could replace review fixes on an open draft: when the draft had merge conflicts, or GitHub hadn't worked out whether it could merge, the page was translated again over the human commits. Runs now leave a draft alone when anyone other than the bot has committed to it, or when its commits or merge state can't be checked. The run summary lists these drafts. Running the workflow with `file_path` still replaces the draft, with a warning.
 
 ## [0.6.0] - 2026-12-24

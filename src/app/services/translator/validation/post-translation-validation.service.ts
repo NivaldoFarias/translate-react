@@ -187,48 +187,8 @@ export class PostTranslationValidationService {
 			);
 		}
 
-		this.validateCodeBlockPreservation(file, translatedContent);
 		this.validateLinkPreservation(file, translatedContent);
 		this.validateFrontmatterIntegrity(file, translatedContent);
-	}
-
-	/**
-	 * Validates that code blocks are preserved during translation.
-	 *
-	 * @param file Original file containing source content for comparison
-	 * @param translatedContent Translated content to validate against source
-	 */
-	private validateCodeBlockPreservation(file: TranslationFile, translatedContent: string): void {
-		const originalCodeBlocks = (file.content.match(MARKDOWN_REGEXES.codeBlock) ?? []).length;
-		const translatedCodeBlocks = (translatedContent.match(MARKDOWN_REGEXES.codeBlock) ?? []).length;
-
-		file.logger.debug(
-			{ originalCodeBlocks, translatedCodeBlocks },
-			"Code block counts for translation",
-		);
-
-		if (originalCodeBlocks === 0) {
-			if (translatedCodeBlocks > 0) {
-				file.logger.warn(
-					{ originalCodeBlocks, translatedCodeBlocks },
-					"Translation still contains fenced code blocks while source had none",
-				);
-			}
-
-			return;
-		}
-
-		const codeBlockRatio = translatedCodeBlocks / originalCodeBlocks;
-
-		if (
-			codeBlockRatio < VALIDATION_RATIOS.codeBlock.min ||
-			codeBlockRatio > VALIDATION_RATIOS.codeBlock.max
-		) {
-			file.logger.warn(
-				{ originalCodeBlocks, translatedCodeBlocks, codeBlockRatio: codeBlockRatio.toFixed(2) },
-				"Significant code block count mismatch detected",
-			);
-		}
 	}
 
 	/**
