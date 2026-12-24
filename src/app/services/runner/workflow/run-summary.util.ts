@@ -1,12 +1,20 @@
 import type { ProcessedFileResult } from "@/app/services/github/types";
-import type { WorkflowStatistics } from "@/app/services/runner/types";
+import type { ProtectedDraft, WorkflowStatistics } from "@/app/services/runner/types";
 
 import type { FailOpenInventory } from "./file-discovery.manager";
+import type { DraftProtectionReason } from "./translation-pull-request-validity.manager";
 
 import { PullRequestProgressAction } from "@/app/services/github/types";
 
 /** Longest error message shown per failed file, so one stack-like message can't flood the table */
 const MAX_SUMMARY_ERROR_LENGTH = 300;
+
+/** What the summary says about each {@link DraftProtectionReason} */
+const PROTECTION_REASON_TEXT: Record<DraftProtectionReason, string> = {
+	human_edited: "has human commits",
+	commit_lookup_failed: "its commits couldn't be checked",
+	merge_state_unknown: "GitHub hadn't worked out whether it can merge",
+};
 
 /** Open translation PR whose latest maintainer review asks for changes */
 export interface ChangesRequestedPullRequest {
@@ -37,6 +45,9 @@ export interface RunReport {
 	/** Fail-open counts from discovery, or `null` when discovery didn't finish */
 	failOpenByReason: FailOpenInventory | null;
 
+	/** Protected drafts discovery found */
+	protectedDrafts: readonly ProtectedDraft[];
+
 	/** GitHub API calls retried with `GH_PAT_TOKEN` after a 403 */
 	patFallbackCount: number;
 
@@ -56,8 +67,8 @@ export interface RunSummary {
 /**
  * Builds the translation job's step summary and soft-failure warnings from a run report.
  *
- * Soft failures are problems that don't fail the job: failed files and discovery
- * fail-opens. Each becomes a `::warning::` annotation. PAT fallbacks are only counted in
+ * Soft failures are problems that don't fail the job: failed files, discovery fail-opens
+ * and requested pages that replace a protected draft. Each becomes a `::warning::` annotation. PAT fallbacks are only counted in
  * the summary, because a 403 on locale-fork PR updates and upstream comments is expected.
  * Hard failures already turn the job red, and the summary shows their message under
  * "Run stopped early".
@@ -83,6 +94,7 @@ export function buildRunSummary(report: RunReport): RunSummary {
 		buildCountsSection(report.statistics, report.results),
 		buildFailedFilesSection(failedResults),
 		buildPullRequestsSection(report.results),
+		buildProtectedDraftsSection(report.protectedDrafts),
 		buildAdvisorySection(report.statistics.advisoryIssuesByGuardId),
 		buildDegradedSection(report.patFallbackCount, report.failOpenByReason),
 		buildChangesRequestedSection(report.changesRequestedPullRequests),
@@ -102,6 +114,15 @@ export function buildRunSummary(report: RunReport): RunSummary {
 			formatWarning(
 				"Discovery fail-open",
 				`${failOpenTotal} files stayed queued after a check failed; see the step summary`,
+			),
+		);
+	}
+
+	for (const draft of report.protectedDrafts.filter((candidate) => candidate.isRequested)) {
+		warnings.push(
+			formatWarning(
+				"Protected draft requested",
+				`#${draft.prNumber} (${draft.path}): ${PROTECTION_REASON_TEXT[draft.reason]}, but this run was asked to translate it again`,
 			),
 		);
 	}
@@ -196,6 +217,47 @@ function buildPullRequestsSection(results: readonly ProcessedFileResult[]) {
 	if (lines.length === 0) return "";
 
 	return ["### Pull requests", "", ...lines].join("\n");
+}
+
+/**
+ * Renders the drafts this run left alone, and the protected ones it was asked to replace.
+ *
+ * @param drafts Protected drafts found by discovery
+ *
+ * @returns Markdown lists or `""`
+ */
+function buildProtectedDraftsSection(drafts: readonly ProtectedDraft[]) {
+	const formatDraft = (draft: ProtectedDraft) =>
+		`- [#${draft.prNumber}](${draft.url}) \`${draft.path}\`: ${PROTECTION_REASON_TEXT[draft.reason]}`;
+	const leftAlone = drafts.filter((draft) => !draft.isRequested).map(formatDraft);
+	const requested = drafts.filter((draft) => draft.isRequested).map(formatDraft);
+	const sections: string[] = [];
+
+	if (leftAlone.length > 0) {
+		sections.push(
+			[
+				"### Drafts left alone",
+				"",
+				"These may need a refresh, but this run didn't touch them. Resolve conflicts by hand, or run the workflow with `file_path` to replace the draft:",
+				"",
+				...leftAlone,
+			].join("\n"),
+		);
+	}
+
+	if (requested.length > 0) {
+		sections.push(
+			[
+				"### Protected drafts requested by name",
+				"",
+				"This run was asked to translate these pages again, which replaces the draft:",
+				"",
+				...requested,
+			].join("\n"),
+		);
+	}
+
+	return sections.join("\n\n");
 }
 
 /**

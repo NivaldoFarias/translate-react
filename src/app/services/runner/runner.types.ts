@@ -10,7 +10,7 @@ import type { LanguageDetectorService } from "@/app/services/language-detector/"
 import type { LocaleService } from "@/app/services/locale/";
 import type { TranslationFile, TranslatorService } from "@/app/services/translator/";
 
-import type { RunBacklog } from "./types";
+import type { ProtectedDraft, RunBacklog } from "./types";
 import type { FailOpenInventory } from "./workflow/file-discovery.manager";
 import type { RunLimits } from "./workflow/run-limits.util";
 
@@ -67,6 +67,9 @@ export interface RunnerState {
 
 	/** Discovery fail-open counts per reason, or `null` until discovery finishes */
 	failOpenByReason: FailOpenInventory | null;
+
+	/** Protected drafts discovery found, for the run summary */
+	protectedDrafts: ProtectedDraft[];
 
 	/**
 	 * Map of file paths to invalid PR information.

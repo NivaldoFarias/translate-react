@@ -49,6 +49,7 @@ export abstract class BaseRunnerService {
 		timestamp: Date.now(),
 		backlog: { filesLeftOverByCap: 0, filesHeldByCeiling: 0 },
 		failOpenByReason: null,
+		protectedDrafts: [],
 	};
 
 	/** Statistics from {@link printFinalStatistics}, cached so the run report doesn't log them twice */
@@ -285,6 +286,7 @@ export abstract class BaseRunnerService {
 		const discovery = await this.managers.fileDiscovery.discoverFiles(this.state.repositoryTree);
 		const { invalidPRsByFile } = discovery;
 		this.state.failOpenByReason = discovery.failOpenInventory;
+		this.state.protectedDrafts = discovery.protectedDrafts;
 		const filesToTranslate = await this.applyRunLimits(
 			discovery.filesToTranslate,
 			discovery.refreshPaths,
@@ -426,6 +428,7 @@ export abstract class BaseRunnerService {
 			statistics: this.finalStatistics ?? this.printFinalStatistics(),
 			results: Array.from(this.metadata.results.values()),
 			failOpenByReason: this.state.failOpenByReason,
+			protectedDrafts: this.state.protectedDrafts,
 			patFallbackCount: getPatFallbackCount(),
 			changesRequestedPullRequests: await this.findChangesRequestedPullRequests(),
 		};

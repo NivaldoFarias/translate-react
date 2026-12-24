@@ -9,6 +9,7 @@ import type {
 
 import type { MockGitHubService } from "@tests/mocks";
 
+import { RUNNER_BOT_LOGIN } from "@/app/constants";
 import { PullRequestProgressAction } from "@/app/services/github/types";
 import { TranslationBranchLifecycleManager } from "@/app/services/runner/workflow/translation-branch.lifecycle.manager";
 import { TranslationFileProcessor } from "@/app/services/runner/workflow/translation-file.processor";
@@ -32,6 +33,7 @@ interface FakePullRequest {
 	number: number;
 	state: "open" | "closed";
 	conflicted: boolean;
+	humanEdited: boolean;
 	reviews: PullRequestReviewSnapshot[];
 }
 
@@ -116,6 +118,11 @@ class FakeFork {
 					createdBy: "translate-react-bot",
 				});
 			},
+			listPullRequestCommitAuthors: (prNumber: number) => {
+				const humanEdited = this.pullRequests.find((pr) => pr.number === prNumber)?.humanEdited;
+
+				return Promise.resolve(humanEdited ? [RUNNER_BOT_LOGIN, "maintainer"] : [RUNNER_BOT_LOGIN]);
+			},
 			getForkFileContentAtBranch: () => Promise.resolve(this.branchContent),
 			listPullRequestReviews: (prNumber: number) =>
 				Promise.resolve(this.pullRequests.find((pr) => pr.number === prNumber)?.reviews ?? []),
@@ -152,6 +159,7 @@ class FakeFork {
 					number: this.nextNumber++,
 					state: "open",
 					conflicted: false,
+					humanEdited: false,
 					reviews: [],
 				};
 				this.pullRequests.push(created);
@@ -171,6 +179,7 @@ interface Model {
 	conflicted: boolean;
 	branchTranslated: boolean;
 	approved: boolean;
+	humanEdited: boolean;
 }
 
 /** Real code under test plus the fake fork it talks to */
@@ -297,6 +306,22 @@ class UpstreamChangesCommand extends Step {
 	}
 }
 
+/** Someone other than the runner commits to the draft, such as a review fix */
+class HumanCommitsCommand extends Step {
+	public check(model: Model) {
+		return model.pr === "open";
+	}
+
+	protected apply(model: Model, real: Real) {
+		real.fork.requireOpenPullRequest().humanEdited = true;
+		model.humanEdited = true;
+	}
+
+	public toString() {
+		return "human commits";
+	}
+}
+
 /** The branch no longer holds target-language content (reset, or a poor translation landed) */
 class BranchLosesTranslationCommand extends Step {
 	public check(model: Model) {
@@ -346,6 +371,7 @@ class MaintainerClosesCommand extends Step {
 		model.pr = "none";
 		model.conflicted = false;
 		model.approved = false;
+		model.humanEdited = false;
 	}
 
 	public toString() {
@@ -379,6 +405,12 @@ class RunnerPassCommand extends Step {
 			expect(result.pullRequestProgress).toBe(PullRequestProgressAction.Created);
 			model.pr = "open";
 			model.approved = false;
+		} else if (model.humanEdited) {
+			expect(delta).toEqual({ commits: 0, created: 0, closed: 0, bodyUpdates: 0 });
+			expect(result.pullRequestProgress).toBe(PullRequestProgressAction.Reused);
+			expect(result.pullRequest?.number).toBe(numberBefore);
+
+			return;
 		} else if (model.conflicted) {
 			expect(delta).toEqual({ commits: 1, created: 0, closed: 0, bodyUpdates: 1 });
 			expect(result.pullRequestProgress).toBe(PullRequestProgressAction.Reused);
@@ -414,6 +446,7 @@ const commands = [
 	fc.constant(new RunnerPassCommand()),
 	fc.constant(new UpstreamChangesCommand()),
 	fc.constant(new BranchLosesTranslationCommand()),
+	fc.constant(new HumanCommitsCommand()),
 	fc.constant(new MergeCommand()),
 	fc.constant(new MaintainerClosesCommand()),
 	reviewKinds.map((kind) => new ReviewCommand(kind)),
@@ -422,7 +455,13 @@ const commands = [
 
 /** Creates a fresh model and real pipeline for one generated command sequence */
 function setup() {
-	const model: Model = { pr: "none", conflicted: false, branchTranslated: false, approved: false };
+	const model: Model = {
+		pr: "none",
+		conflicted: false,
+		branchTranslated: false,
+		approved: false,
+		humanEdited: false,
+	};
 
 	return { model, real: createReal() };
 }
