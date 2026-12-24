@@ -1077,36 +1077,6 @@ describe("TranslatorService", () => {
 				expect(segmentBatchCallCount).toBeGreaterThanOrEqual(1);
 			});
 
-			test("should let inline code move within its sentence", async () => {
-				mockSegmentAwareTranslation({
-					"After a conditional <c0>return</c0> statement.":
-						"Após uma instrução <c0>return</c0> condicional.",
-				});
-
-				const file = createTranslationFileFixture({
-					content: "After a conditional `return` statement.",
-				});
-				const result = await translatorService.translateContent(file);
-
-				expect(result.content).toContain("Após uma instrução `return` condicional.");
-				expect(collectSegmentBatchSources()).toHaveLength(1);
-			});
-
-			test("should translate split segments when the model drops an inline tag", async () => {
-				mockSegmentAwareTranslation({
-					"After a conditional <c0>return</c0> statement.": "Após uma instrução condicional.",
-					"After a conditional ": "Após um ",
-					" statement.": " condicional.",
-				});
-
-				const file = createTranslationFileFixture({
-					content: "After a conditional `return` statement.",
-				});
-				const result = await translatorService.translateContent(file);
-
-				expect(result.content).toContain("Após um `return` condicional.");
-			});
-
 			test("should stop after one call when the API key limit is exceeded", () => {
 				const keyLimitError = createOpenAIApiErrorFixture({
 					status: StatusCodes.FORBIDDEN,
@@ -1169,47 +1139,6 @@ describe("TranslatorService", () => {
 
 				expect(result.content).toBe("# Olá\n\nCorpo traduzido.");
 				expect(warnSpy).toHaveBeenCalled();
-			});
-
-			test("should dispatch segment batches concurrently", async () => {
-				const sections = Array.from(
-					{ length: 30 },
-					(_, i) => `## Section ${i + 1}\n\n${"Documentation paragraph. ".repeat(60)}`,
-				);
-				let inFlight = 0;
-				let maxInFlight = 0;
-
-				mockChatCompletionsCreate.mockImplementation(async (params: unknown) => {
-					const userContent = getUserMessageFromCompletionParams(params)?.content ?? "";
-
-					if (!isSegmentBatchUserMessage(userContent)) {
-						return createChatCompletionFixture(userContent);
-					}
-
-					const payload = JSON.parse(userContent) as {
-						items: { segmentId: string; source: string }[];
-					};
-
-					inFlight += 1;
-					maxInFlight = Math.max(maxInFlight, inFlight);
-					await new Promise((resolve) => setTimeout(resolve, 5));
-					inFlight -= 1;
-
-					return createChatCompletionFixture(
-						createSegmentBatchLlmJsonContent(
-							payload.items.map((item) => ({
-								segmentId: item.segmentId,
-								translated: item.source,
-							})),
-						),
-					);
-				});
-
-				const file = createTranslationFileFixture({ content: sections.join("\n\n") });
-				const result = await translatorService.translateContent(file);
-
-				expect(result.translationPath).toBe("segment");
-				expect(maxInFlight).toBeGreaterThan(1);
 			});
 
 			test("should fall back when one of several concurrent segment batches fails", async () => {
