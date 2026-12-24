@@ -1121,6 +1121,31 @@ describe("TranslatorService", () => {
 				extractSpy.mockRestore();
 			});
 
+			test("runs guards on the same cleaned text it returns", async () => {
+				const extractSpy = spyOn(
+					segmentMarkdown,
+					"extractTranslatableBodySegments",
+				).mockReturnValue({
+					segments: [],
+					parseWarnings: ["parse failed: simulated"],
+				});
+				const collectSpy = spyOn(
+					translatorService.managers.validation,
+					"collectPostTranslationValidationIssues",
+				);
+				mockChatCompletionsCreate.mockResolvedValue(
+					createChatCompletionFixture("Here is the translation:\n\n# Oi\n\nTexto do corpo.\n\n"),
+				);
+				const file = createTranslationFileFixture({ content: "# Hi\n\nBody text." });
+
+				const result = await translatorService.translateContent(file);
+
+				expect(result.content).toBe("# Oi\n\nTexto do corpo.");
+				expect(collectSpy.mock.calls.map(([, checked]) => checked)).toEqual([result.content]);
+				extractSpy.mockRestore();
+				collectSpy.mockRestore();
+			});
+
 			test("should fall back to full-body translation when segment batch LLM fails", async () => {
 				mockChatCompletionsCreate.mockImplementation((params: unknown) => {
 					const userMessage = getUserMessageFromCompletionParams(params);

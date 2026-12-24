@@ -457,10 +457,6 @@ export class TranslatorService {
 			file.documentSourceLanguage,
 		);
 
-		const fileBodySplit = splitLeadingYamlFrontmatter(file.content);
-		const sourceBodyForArtifacts =
-			fileBodySplit.rest.length > 0 ? fileBodySplit.rest : file.content;
-
 		const bodyResult = await this.translateMarkdownBody(
 			segmentBodyWorkFile,
 			legacyBodyWorkFile,
@@ -473,7 +469,7 @@ export class TranslatorService {
 		}
 
 		translatedContent = stripSpuriousOuterMarkdownFencesWhenSourceHadNoFences(
-			sourceBodyForArtifacts,
+			unmaskedBodyPayload,
 			translatedContent,
 			file.logger,
 		);
@@ -499,6 +495,7 @@ export class TranslatorService {
 			mdnLocaleSlug: resolveMdnLocaleSlug(this.services.locale.languageCode),
 			localeRepairs: resolveLocaleMechanicalRepairs(this.services.locale.languageCode),
 		});
+		translatedContent = cleanupTranslatedContent(translatedContent, file);
 
 		const validationIssues = this.managers.validation.collectPostTranslationValidationIssues(
 			file,
@@ -556,7 +553,7 @@ export class TranslatorService {
 		);
 
 		return {
-			content: cleanupTranslatedContent(translatedContent, file),
+			content: translatedContent,
 			reviewerNotices,
 			llmUsage: usageMeter.totals,
 			translationPath: bodyResult.path,
