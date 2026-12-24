@@ -4,6 +4,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [S
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-24
+
 ### Added
 
 - `LLM_FALLBACK_MODELS`: OpenRouter fallback models, tried in order when the main model returns an error. Requests are sized to fit the smallest model in the chain, and a reply served by a fallback is logged.
@@ -529,6 +531,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [S
 
 - README `MAX_RETRY_ATTEMPTS` default matches runtime (`3`).
 
+[0.6.0]: https://github.com/NivaldoFarias/translate-react/releases/tag/v0.6.0
 [0.5.2]: https://github.com/NivaldoFarias/translate-react/releases/tag/v0.5.2
 [0.5.1]: https://github.com/NivaldoFarias/translate-react/releases/tag/v0.5.1
 [0.5.0]: https://github.com/NivaldoFarias/translate-react/releases/tag/v0.5.0
