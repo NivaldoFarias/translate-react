@@ -5,6 +5,7 @@ import type { TranslationLlmClientDependencies } from "@/app/services/translator
 import { localeService } from "@/app/composition";
 import { TranslationLlmClient } from "@/app/services/translator/llm/translation-llm.client";
 import { TranslationPromptBuilder } from "@/app/services/translator/llm/translation-prompt.builder";
+import { baseLogger } from "@/app/utils/";
 import {
 	ApplicationError,
 	ErrorCode,
@@ -28,7 +29,7 @@ import {
 
 const mockChatCompletionsCreate = createChatCompletionsMock();
 
-function createTestLlmClient(overrides?: { retries?: number }) {
+function createTestLlmClient(overrides?: { retries?: number; fallbackModels?: string[] }) {
 	const languageDetector = createMockLanguageDetectorService();
 	const promptBuilder = new TranslationPromptBuilder(
 		languageDetector as unknown as ConstructorParameters<typeof TranslationPromptBuilder>[0],
@@ -38,6 +39,7 @@ function createTestLlmClient(overrides?: { retries?: number }) {
 	return new TranslationLlmClient({
 		openai: createMockOpenAI(mockChatCompletionsCreate),
 		model: "test-model",
+		fallbackModels: overrides?.fallbackModels,
 		queue: createMockQueue(),
 		retryConfig: {
 			retries: overrides?.retries ?? 0,
@@ -60,6 +62,27 @@ describe("TranslationLlmClient", () => {
 	beforeEach(() => {
 		mockChatCompletionsCreate.mockClear();
 		llmClient = createTestLlmClient();
+	});
+
+	describe("fallback models", () => {
+		test("sends OpenRouter's models list with the primary model first", async () => {
+			const client = createTestLlmClient({ fallbackModels: ["z-ai/glm-5.3:free", "acme/paid"] });
+			mockChatCompletionsCreate.mockResolvedValue(createChatCompletionFixture("ok"));
+
+			await client.pingLanguageModel(baseLogger);
+
+			expect(mockChatCompletionsCreate.mock.calls[0]?.[0]).toMatchObject({
+				model: "test-model",
+				models: ["test-model", "z-ai/glm-5.3:free", "acme/paid"],
+			});
+		});
+
+		test("sends no models list when no fallback is configured", async () => {
+			mockChatCompletionsCreate.mockResolvedValue(createChatCompletionFixture("ok"));
+			await llmClient.pingLanguageModel(baseLogger);
+
+			expect(mockChatCompletionsCreate.mock.calls[0]?.[0]).not.toHaveProperty("models");
+		});
 	});
 
 	describe("isLLMResponseValid", () => {
@@ -237,7 +260,9 @@ describe("TranslationLlmClient", () => {
 				llmClient.callLanguageModelFrontmatterBatch(file, [
 					{ fieldKey: "description", source: "Welcome" },
 				]),
-			).rejects.toThrow("truncated frontmatter batch JSON");
+			).rejects.toMatchObject({
+				metadata: { llmOutputFailure: LLM_OUTPUT_FAILURES.truncated },
+			});
 		});
 
 		test("throws ApplicationError when finish_reason is error", () => {
@@ -382,5 +407,51 @@ describe("TranslationLlmClient", () => {
 
 			expect(getLlmOutputFailure(error)).toBe(LLM_OUTPUT_FAILURES.structuredOutput);
 		});
+	});
+
+	describe("truncated replies", () => {
+		type ClientCall = (client: TranslationLlmClient) => Promise<unknown>;
+
+		const file = createTranslationFileFixture({
+			content: "---\ndescription: Welcome\n---\n\n# Hi\n\nHello world",
+		});
+
+		test.each<[string, ClientCall]>([
+			["markdown", (client: TranslationLlmClient) => client.callLanguageModel(file, "# Hi")],
+			[
+				"frontmatter batch",
+				(client: TranslationLlmClient) =>
+					client.callLanguageModelFrontmatterBatch(file, [
+						{ fieldKey: "description", source: "Welcome" },
+					]),
+			],
+			[
+				"segment batch",
+				(client: TranslationLlmClient) =>
+					client.callLanguageModelSegmentBatch(file, [{ segmentId: "s0", source: "Hello world" }]),
+			],
+		])(
+			"%s call classifies an empty reply cut at the token limit as truncated, without retrying",
+			async (_path, call) => {
+				const retryingClient = createTestLlmClient({ retries: 2 });
+				mockChatCompletionsCreate.mockResolvedValue(
+					createChatCompletionFixture({
+						choices: [
+							{
+								message: { content: "", refusal: null, role: "assistant" },
+								finish_reason: "length",
+								index: 0,
+								logprobs: null,
+							},
+						],
+					}),
+				);
+
+				const error = await call(retryingClient).catch((rejection: unknown) => rejection);
+
+				expect(getLlmOutputFailure(error)).toBe(LLM_OUTPUT_FAILURES.truncated);
+				expect(mockChatCompletionsCreate).toHaveBeenCalledTimes(1);
+			},
+		);
 	});
 });

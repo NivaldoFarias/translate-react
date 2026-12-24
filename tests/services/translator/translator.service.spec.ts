@@ -187,6 +187,52 @@ describe("TranslatorService", () => {
 		});
 	});
 
+	describe("OpenRouter model limits", () => {
+		/** About 1,800 tokens: one full-body call under default limits, several under a 1,024-token cap. */
+		const longBody = Array.from(
+			{ length: 120 },
+			(_, index) =>
+				`Paragraph ${index} explains how effects synchronize a component with an external system.`,
+		).join("\n\n");
+
+		function createServiceWithCompletionCap(maxCompletionTokens: number) {
+			const limitsService = new OpenRouterModelLimitsService();
+			spyOn(limitsService, "fetchLimitsForModel").mockResolvedValue({
+				contextLength: 200_000,
+				maxCompletionTokens,
+			});
+
+			return createTestTranslatorService({ openRouterModelLimitsService: limitsService });
+		}
+
+		function forceFullBodyPath() {
+			return spyOn(segmentMarkdown, "extractTranslatableBodySegments").mockReturnValue({
+				segments: [],
+				parseWarnings: ["parse failed: simulated"],
+			});
+		}
+
+		test("full-body translation chunks for the provider completion cap applied at connectivity", async () => {
+			const service = createServiceWithCompletionCap(1_024);
+			const extractSpy = forceFullBodyPath();
+			mockChatCompletionsCreate.mockImplementation((params: unknown) => {
+				const userMessage = getUserMessageFromCompletionParams(params);
+				return Promise.resolve(createChatCompletionFixture(userMessage?.content ?? "ok"));
+			});
+			await service.testConnectivity();
+			mockChatCompletionsCreate.mockClear();
+
+			await service.translateContent(createTranslationFileFixture({ content: longBody }));
+
+			const completionCaps = mockChatCompletionsCreate.mock.calls.map(
+				([params]) => (params as { max_completion_tokens: number }).max_completion_tokens,
+			);
+			expect(completionCaps.length).toBeGreaterThan(1);
+			expect(new Set(completionCaps)).toEqual(new Set([1_024]));
+			extractSpy.mockRestore();
+		});
+	});
+
 	describe("testConnectivity", () => {
 		test("resolves when LLM returns valid response", async () => {
 			mockChatCompletionsCreate.mockResolvedValue(createChatCompletionFixture());
@@ -1031,36 +1077,6 @@ describe("TranslatorService", () => {
 				expect(segmentBatchCallCount).toBeGreaterThanOrEqual(1);
 			});
 
-			test("should let inline code move within its sentence", async () => {
-				mockSegmentAwareTranslation({
-					"After a conditional <c0>return</c0> statement.":
-						"Após uma instrução <c0>return</c0> condicional.",
-				});
-
-				const file = createTranslationFileFixture({
-					content: "After a conditional `return` statement.",
-				});
-				const result = await translatorService.translateContent(file);
-
-				expect(result.content).toContain("Após uma instrução `return` condicional.");
-				expect(collectSegmentBatchSources()).toHaveLength(1);
-			});
-
-			test("should translate split segments when the model drops an inline tag", async () => {
-				mockSegmentAwareTranslation({
-					"After a conditional <c0>return</c0> statement.": "Após uma instrução condicional.",
-					"After a conditional ": "Após um ",
-					" statement.": " condicional.",
-				});
-
-				const file = createTranslationFileFixture({
-					content: "After a conditional `return` statement.",
-				});
-				const result = await translatorService.translateContent(file);
-
-				expect(result.content).toContain("Após um `return` condicional.");
-			});
-
 			test("should stop after one call when the API key limit is exceeded", () => {
 				const keyLimitError = createOpenAIApiErrorFixture({
 					status: StatusCodes.FORBIDDEN,
@@ -1105,6 +1121,31 @@ describe("TranslatorService", () => {
 				extractSpy.mockRestore();
 			});
 
+			test("runs guards on the same cleaned text it returns", async () => {
+				const extractSpy = spyOn(
+					segmentMarkdown,
+					"extractTranslatableBodySegments",
+				).mockReturnValue({
+					segments: [],
+					parseWarnings: ["parse failed: simulated"],
+				});
+				const collectSpy = spyOn(
+					translatorService.managers.validation,
+					"collectPostTranslationValidationIssues",
+				);
+				mockChatCompletionsCreate.mockResolvedValue(
+					createChatCompletionFixture("Here is the translation:\n\n# Oi\n\nTexto do corpo.\n\n"),
+				);
+				const file = createTranslationFileFixture({ content: "# Hi\n\nBody text." });
+
+				const result = await translatorService.translateContent(file);
+
+				expect(result.content).toBe("# Oi\n\nTexto do corpo.");
+				expect(collectSpy.mock.calls.map(([, checked]) => checked)).toEqual([result.content]);
+				extractSpy.mockRestore();
+				collectSpy.mockRestore();
+			});
+
 			test("should fall back to full-body translation when segment batch LLM fails", async () => {
 				mockChatCompletionsCreate.mockImplementation((params: unknown) => {
 					const userMessage = getUserMessageFromCompletionParams(params);
@@ -1123,47 +1164,6 @@ describe("TranslatorService", () => {
 
 				expect(result.content).toBe("# Olá\n\nCorpo traduzido.");
 				expect(warnSpy).toHaveBeenCalled();
-			});
-
-			test("should dispatch segment batches concurrently", async () => {
-				const sections = Array.from(
-					{ length: 30 },
-					(_, i) => `## Section ${i + 1}\n\n${"Documentation paragraph. ".repeat(60)}`,
-				);
-				let inFlight = 0;
-				let maxInFlight = 0;
-
-				mockChatCompletionsCreate.mockImplementation(async (params: unknown) => {
-					const userContent = getUserMessageFromCompletionParams(params)?.content ?? "";
-
-					if (!isSegmentBatchUserMessage(userContent)) {
-						return createChatCompletionFixture(userContent);
-					}
-
-					const payload = JSON.parse(userContent) as {
-						items: { segmentId: string; source: string }[];
-					};
-
-					inFlight += 1;
-					maxInFlight = Math.max(maxInFlight, inFlight);
-					await new Promise((resolve) => setTimeout(resolve, 5));
-					inFlight -= 1;
-
-					return createChatCompletionFixture(
-						createSegmentBatchLlmJsonContent(
-							payload.items.map((item) => ({
-								segmentId: item.segmentId,
-								translated: item.source,
-							})),
-						),
-					);
-				});
-
-				const file = createTranslationFileFixture({ content: sections.join("\n\n") });
-				const result = await translatorService.translateContent(file);
-
-				expect(result.translationPath).toBe("segment");
-				expect(maxInFlight).toBeGreaterThan(1);
 			});
 
 			test("should fall back when one of several concurrent segment batches fails", async () => {

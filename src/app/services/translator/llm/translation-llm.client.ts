@@ -26,6 +26,7 @@ import {
 	segmentBatchTranslationEnvelopeSchema,
 } from "@/app/services/translator/translator-segment-batch.schema";
 import {
+	baseLogger,
 	buildOpenRouterRunUserId,
 	getRateLimitResetWaitMs,
 	isLlmCreditExhaustedError,
@@ -86,6 +87,25 @@ function rejectProviderFinishReasonErrors(
 }
 
 /**
+ * Returns whether two model ids name the same model, ignoring a variant suffix such as `:free`.
+ *
+ * @param left Model id, for example from a completion's `model` field
+ * @param right Configured model id
+ *
+ * @returns `true` when both ids match without their variant suffix
+ *
+ * @example
+ * ```typescript
+ * isSameModel("z-ai/glm-5.3", "z-ai/glm-5.3:free"); // true
+ * ```
+ */
+function isSameModel(left: string, right: string) {
+	const withoutVariant = (model: string) => model.replace(/:[^/]+$/, "");
+
+	return withoutVariant(left) === withoutVariant(right);
+}
+
+/**
  * OpenAI transport for markdown, frontmatter and segment batch translation completions.
  *
  * Owns rate-limited chat completion calls, retries, and shared API error handling.
@@ -93,6 +113,8 @@ function rejectProviderFinishReasonErrors(
 export class TranslationLlmClient {
 	private readonly openai: OpenAI;
 	private readonly model: string;
+	private readonly fallbackModels: readonly string[];
+	private readonly logger = baseLogger.child({ component: TranslationLlmClient.name });
 	private readonly queue: TranslationLlmClientDependencies["queue"];
 	private readonly retryConfig: TranslationLlmClientDependencies["retryConfig"];
 	private readonly promptBuilder: TranslationLlmClientDependencies["promptBuilder"];
@@ -107,6 +129,7 @@ export class TranslationLlmClient {
 	constructor(dependencies: TranslationLlmClientDependencies) {
 		this.openai = dependencies.openai;
 		this.model = dependencies.model;
+		this.fallbackModels = dependencies.fallbackModels ?? [];
 		this.queue = dependencies.queue;
 		this.retryConfig = dependencies.retryConfig;
 		this.promptBuilder = dependencies.promptBuilder;
@@ -165,6 +188,48 @@ export class TranslationLlmClient {
 	}
 
 	/**
+	 * Adds OpenRouter's `models` list (`[model, ...fallbackModels]`) when fallbacks are configured.
+	 *
+	 * OpenRouter tries the listed models in order and moves on when one returns an error.
+	 *
+	 * @param params Chat completion parameters for the primary model
+	 *
+	 * @returns `params` unchanged without fallbacks, otherwise a copy with `models` set
+	 *
+	 * @see {@link https://openrouter.ai/docs/guides/routing/model-fallbacks|OpenRouter model fallbacks}
+	 */
+	private withFallbackModels(
+		params: OpenAI.Chat.Completions.ChatCompletionCreateParamsNonStreaming,
+	): OpenAI.Chat.Completions.ChatCompletionCreateParamsNonStreaming {
+		if (this.fallbackModels.length === 0) return params;
+
+		const withModels: OpenAI.Chat.Completions.ChatCompletionCreateParamsNonStreaming & {
+			models: string[];
+		} = { ...params, models: [params.model, ...this.fallbackModels] };
+
+		return withModels;
+	}
+
+	/**
+	 * Logs a warning when a fallback model, not `model`, served the completion.
+	 *
+	 * @param completion Chat completion whose `model` names the model that answered
+	 */
+	private warnWhenServedByFallback(completion: OpenAI.Chat.Completions.ChatCompletion) {
+		if (this.fallbackModels.length === 0) return;
+
+		const servedModel: unknown = completion.model;
+		const servedByPrimary = typeof servedModel !== "string" || isSameModel(servedModel, this.model);
+
+		if (servedByPrimary) return;
+
+		this.logger.warn(
+			{ requestedModel: this.model, servedModel, completionId: completion.id },
+			"Completion served by a fallback model",
+		);
+	}
+
+	/**
 	 * Sends one chat completion and checks that the response carries at least one choice.
 	 *
 	 * OpenRouter can answer with HTTP 200 and an `error` object instead of `choices` (for example
@@ -181,7 +246,8 @@ export class TranslationLlmClient {
 	private async createChatCompletion(
 		params: OpenAI.Chat.Completions.ChatCompletionCreateParamsNonStreaming,
 	): Promise<OpenAI.Chat.Completions.ChatCompletion> {
-		const completion = await this.openai.chat.completions.create(params);
+		const completion = await this.openai.chat.completions.create(this.withFallbackModels(params));
+		this.warnWhenServedByFallback(completion);
 		const choices: unknown = completion.choices;
 
 		if (!Array.isArray(choices) || choices.length === 0) {
@@ -196,6 +262,67 @@ export class TranslationLlmClient {
 		}
 
 		return completion;
+	}
+
+	/**
+	 * Sends one chat completion and checks the reply in a fixed order: truncation, then a provider
+	 * `finish_reason: "error"`, then empty content.
+	 *
+	 * Truncation is checked first so an empty reply cut off at the token limit still counts as
+	 * truncated: callers split or re-chunk it instead of retrying the same budget.
+	 *
+	 * @param params Chat completion parameters
+	 * @param check Failure attribution and logging
+	 * @param check.operation Operation name recorded on thrown errors
+	 * @param check.logger Logger for the truncation warning
+	 * @param check.metadata Fields merged into failure metadata
+	 *
+	 * @returns The completion, its non-empty text content, usage and log context
+	 *
+	 * @throws {ApplicationError} With `llmOutputFailure: "truncated"` when the reply hit the token limit
+	 * @throws {ApplicationError} With {@link ErrorCode.TranslationFailed} on a provider error finish reason
+	 * @throws {ApplicationError} With {@link ErrorCode.NoContent} when the reply has no content
+	 */
+	private async requestCompletion(
+		params: OpenAI.Chat.Completions.ChatCompletionCreateParamsNonStreaming,
+		check: { operation: string; logger: Logger; metadata: Record<string, unknown> },
+	) {
+		const completion = await this.createChatCompletion(params);
+		const completionContext = this.buildCompletionLogContext(completion);
+		const metadata = { model: this.model, ...check.metadata, ...completionContext };
+
+		if (completionContext.finishReason === "length") {
+			const truncationMetadata = { ...metadata, llmOutputFailure: LLM_OUTPUT_FAILURES.truncated };
+
+			check.logger.warn(truncationMetadata, "LLM response truncated at max completion tokens");
+
+			throw new ApplicationError(
+				"Language model response ended at max completion tokens (truncated output)",
+				ErrorCode.TranslationFailed,
+				check.operation,
+				truncationMetadata,
+			);
+		}
+
+		rejectProviderFinishReasonErrors(completionContext.finishReason, check.operation, metadata);
+
+		const content = completion.choices[0]?.message.content;
+
+		if (!content) {
+			throw new ApplicationError(
+				"No content returned from language model",
+				ErrorCode.NoContent,
+				check.operation,
+				metadata,
+			);
+		}
+
+		return {
+			completion,
+			content,
+			usage: extractTranslationLlmUsageFromCompletion(completion.usage),
+			completionContext,
+		};
 	}
 
 	/**
@@ -290,7 +417,11 @@ export class TranslationLlmClient {
 					"Calling LLM API",
 				);
 
-				const completion = await this.createChatCompletion(
+				const {
+					content: translatedContent,
+					usage,
+					completionContext,
+				} = await this.requestCompletion(
 					this.getLLMCompletionParams(
 						file,
 						contentToTranslate,
@@ -298,53 +429,19 @@ export class TranslationLlmClient {
 						systemPromptKind,
 						responseFormat,
 					),
-				);
-
-				const translatedContent = completion.choices[0]?.message.content;
-
-				if (!translatedContent) {
-					throw new ApplicationError(
-						"No content returned from language model",
-						ErrorCode.NoContent,
+					{
 						operation,
-						{ model: this.model, contentLength: contentToTranslate.length },
-					);
-				}
-
-				const finishReason = completion.choices[0]?.finish_reason as
-					ProviderFinishReason | undefined;
-				if (finishReason === "length") {
-					throw new AbortError(
-						new ApplicationError(
-							"Language model response ended at max completion tokens (truncated output)",
-							ErrorCode.TranslationFailed,
-							operation,
-							{
-								model: this.model,
-								contentLength: contentToTranslate.length,
-								finishReason,
-								llmOutputFailure: LLM_OUTPUT_FAILURES.truncated,
-								completionTokens: completion.usage?.completion_tokens,
-								promptTokens: completion.usage?.prompt_tokens,
-							},
-						),
-					);
-				}
-
-				rejectProviderFinishReasonErrors(finishReason, operation, {
-					model: this.model,
-					contentLength: contentToTranslate.length,
-					translatedLength: translatedContent.length,
-				});
-
-				const usage = extractTranslationLlmUsageFromCompletion(completion.usage);
+						logger: file.logger,
+						metadata: { contentLength: contentToTranslate.length },
+					},
+				);
 
 				file.logger.debug(
 					{
-						completionId: completion.id,
+						completionId: completionContext.completionId,
 						model: this.model,
 						durationMs: Date.now() - attemptStartTime,
-						finishReason: completion.choices[0]?.finish_reason ?? null,
+						finishReason: completionContext.finishReason,
 						inputTokens: usage?.promptTokens,
 						outputTokens: usage?.completionTokens,
 						totalTokens: usage?.totalTokens,
@@ -398,7 +495,11 @@ export class TranslationLlmClient {
 					"Calling LLM API for batched frontmatter metadata",
 				);
 
-				const completion = await this.createChatCompletion(
+				const {
+					content: rawJson,
+					usage,
+					completionContext,
+				} = await this.requestCompletion(
 					this.getLLMCompletionParams(
 						file,
 						userMessage,
@@ -406,39 +507,8 @@ export class TranslationLlmClient {
 						"frontmatterBatch",
 						FRONTMATTER_BATCH_RESPONSE_FORMAT,
 					),
+					{ operation, logger: file.logger, metadata: { contentLength: contentLengthForLog } },
 				);
-
-				const rawJson = completion.choices[0]?.message.content;
-
-				if (!rawJson) {
-					throw new ApplicationError(
-						"No content returned from language model for frontmatter batch",
-						ErrorCode.NoContent,
-						operation,
-						{ model: this.model, contentLength: contentLengthForLog },
-					);
-				}
-
-				const finishReason = completion.choices[0]?.finish_reason;
-				if (finishReason === "length") {
-					throw new ApplicationError(
-						"Language model response ended at max completion tokens (truncated frontmatter batch JSON)",
-						ErrorCode.TranslationFailed,
-						operation,
-						{
-							model: this.model,
-							contentLength: contentLengthForLog,
-							finishReason,
-							completionTokens: completion.usage?.completion_tokens,
-							promptTokens: completion.usage?.prompt_tokens,
-						},
-					);
-				}
-
-				rejectProviderFinishReasonErrors(finishReason, operation, {
-					model: this.model,
-					contentLength: contentLengthForLog,
-				});
 
 				let parsedEnvelope: ReturnType<typeof frontmatterBatchTranslationEnvelopeSchema.safeParse>;
 
@@ -487,14 +557,12 @@ export class TranslationLlmClient {
 					);
 				}
 
-				const usage = extractTranslationLlmUsageFromCompletion(completion.usage);
-
 				file.logger.debug(
 					{
-						completionId: completion.id,
+						completionId: completionContext.completionId,
 						model: this.model,
 						durationMs: Date.now() - attemptStartTime,
-						finishReason: completion.choices[0]?.finish_reason ?? null,
+						finishReason: completionContext.finishReason,
 						inputTokens: usage?.promptTokens,
 						outputTokens: usage?.completionTokens,
 						totalTokens: usage?.totalTokens,
@@ -545,9 +613,6 @@ export class TranslationLlmClient {
 			contentLength: userMessage.length,
 			attemptLabel: "LLM segment batch",
 			runAttempt: () => this.performSingleSegmentBatchLlmCall(file, batchItems, userMessage),
-			handleAttemptError: (error) => {
-				this.abortRetryOnLlmOutputFailure(error);
-			},
 		});
 	}
 
@@ -579,7 +644,11 @@ export class TranslationLlmClient {
 			"Calling LLM API for batched prose segments",
 		);
 
-		const completion = await this.createChatCompletion(
+		const {
+			content: rawJson,
+			usage,
+			completionContext,
+		} = await this.requestCompletion(
 			this.getLLMCompletionParams(
 				file,
 				userMessage,
@@ -587,48 +656,12 @@ export class TranslationLlmClient {
 				"segmentBatch",
 				SEGMENT_BATCH_RESPONSE_FORMAT,
 			),
+			{
+				operation,
+				logger: file.logger,
+				metadata: { contentLength: userMessage.length, segmentCount: batchItems.length },
+			},
 		);
-
-		const completionContext = this.buildSegmentBatchCompletionLogContext(completion);
-		const rawJson = completion.choices[0]?.message.content;
-
-		if (!rawJson) {
-			throw new ApplicationError(
-				"No content returned from language model for segment batch",
-				ErrorCode.NoContent,
-				operation,
-				{ model: this.model, contentLength: userMessage.length },
-			);
-		}
-
-		if (completionContext.finishReason === "length") {
-			const truncationMetadata = {
-				model: this.model,
-				contentLength: userMessage.length,
-				segmentCount: batchItems.length,
-				llmOutputFailure: LLM_OUTPUT_FAILURES.truncated,
-				...completionContext,
-			};
-
-			file.logger.warn(
-				truncationMetadata,
-				"Segment batch response truncated at max completion tokens",
-			);
-
-			throw new ApplicationError(
-				"Language model response ended at max completion tokens (truncated output)",
-				ErrorCode.TranslationFailed,
-				operation,
-				truncationMetadata,
-			);
-		}
-
-		rejectProviderFinishReasonErrors(completionContext.finishReason, operation, {
-			model: this.model,
-			contentLength: userMessage.length,
-			segmentCount: batchItems.length,
-			...completionContext,
-		});
 
 		let parsedEnvelope: ReturnType<typeof segmentBatchTranslationEnvelopeSchema.safeParse>;
 
@@ -677,11 +710,9 @@ export class TranslationLlmClient {
 			);
 		}
 
-		const usage = extractTranslationLlmUsageFromCompletion(completion.usage);
-
 		file.logger.debug(
 			{
-				completionId: completion.id,
+				completionId: completionContext.completionId,
 				model: this.model,
 				durationMs: Date.now() - attemptStartTime,
 				finishReason: completionContext.finishReason,
@@ -705,7 +736,7 @@ export class TranslationLlmClient {
 	 * Aborts `p-retry` when the model output is unusable.
 	 *
 	 * Truncation and malformed or schema-invalid JSON are not fixed by repeating the same
-	 * payload; `SegmentBatchTranslator` splits the batch instead.
+	 * payload: segment batches split instead, and full-body chunks re-chunk with a smaller budget.
 	 *
 	 * @param error Caught rejection from a segment batch attempt
 	 *
@@ -727,7 +758,6 @@ export class TranslationLlmClient {
 	 * @param params.contentLength Content length included in retry logs
 	 * @param params.attemptLabel Short label for retry log messages
 	 * @param params.runAttempt Per-attempt logic (API call, validation, success logging)
-	 * @param params.handleAttemptError Optional hook after non-retryable API checks (e.g. segment batch split abort)
 	 *
 	 * @returns Resolves to the value returned by `runAttempt`
 	 */
@@ -736,9 +766,8 @@ export class TranslationLlmClient {
 		contentLength: number;
 		attemptLabel: string;
 		runAttempt: () => Promise<T>;
-		handleAttemptError?: (error: unknown) => void;
 	}) {
-		const { logger, contentLength, attemptLabel, runAttempt, handleAttemptError } = params;
+		const { logger, contentLength, attemptLabel, runAttempt } = params;
 
 		return this.queue.add(async () => {
 			const callStartTime = Date.now();
@@ -749,7 +778,7 @@ export class TranslationLlmClient {
 						return await runAttempt();
 					} catch (error) {
 						this.rethrowNonRetryableApiError(error, logger);
-						handleAttemptError?.(error);
+						this.abortRetryOnLlmOutputFailure(error);
 						throw error;
 					}
 				},
@@ -800,18 +829,16 @@ export class TranslationLlmClient {
 	}
 
 	/**
-	 * Extracts token and finish-reason fields from a segment batch completion for failure logs.
+	 * Extracts token and finish-reason fields from a completion for success and failure logs.
 	 *
 	 * @param completion Chat completion returned by the provider
 	 *
-	 * @returns Structured fields for warn/debug logging on segment batch failures
+	 * @returns Structured fields for warn/debug logging
 	 */
-	private buildSegmentBatchCompletionLogContext(
-		completion: OpenAI.Chat.Completions.ChatCompletion,
-	) {
+	private buildCompletionLogContext(completion: OpenAI.Chat.Completions.ChatCompletion) {
 		return {
 			completionId: completion.id,
-			finishReason: completion.choices[0]?.finish_reason ?? null,
+			finishReason: (completion.choices[0]?.finish_reason ?? null) as ProviderFinishReason | null,
 			promptTokens: completion.usage?.prompt_tokens,
 			completionTokens: completion.usage?.completion_tokens,
 			totalTokens: completion.usage?.total_tokens,

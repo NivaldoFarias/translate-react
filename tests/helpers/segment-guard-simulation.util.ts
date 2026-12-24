@@ -1,11 +1,6 @@
-import type { TranslatableSegment } from "@/app/services/translator/markdown/segments/types";
-
-import {
-	extractSegments,
-	filterTranslatableSegments,
-} from "@/app/services/translator/markdown/segments/extract-segments.util";
-import { reinsertSegments } from "@/app/services/translator/markdown/segments/reinsert-segments.util";
 import { collectPostTranslationValidationIssues } from "@/app/services/translator/validation/guards";
+
+import { mockTranslateWithProductionCleanup } from "./segment-round-trip.util";
 
 /** One row in the guard simulation table for a fixture */
 export interface GuardSimulationRow {
@@ -44,35 +39,16 @@ function simulateBadFullBodyTranslation(source: string) {
 }
 
 /**
- * Simulates a segment-only translation by corrupting the source markdown.
- *
- * @param source The source markdown
- * @param segments The segments to translate
- *
- * @returns The corrupted markdown
- */
-function simulateSegmentOnlyTranslation(source: string, segments: readonly TranslatableSegment[]) {
-	const translations: Record<string, string> = {};
-
-	for (const segment of filterTranslatableSegments(segments)) {
-		translations[segment.id] = `${segment.sourceText}ü`;
-	}
-
-	return reinsertSegments(source, translations, segments);
-}
-
-/**
- * Builds guard simulation rows comparing full-body corruption vs segment freeze.
+ * Builds guard simulation rows comparing full-body corruption with a translation through the
+ * production segment path, where structure is frozen.
  *
  * @param source Fixture markdown
  *
  * @returns Per-guard simulation rows for structural guards
  */
-export function simulateGuardOutcomes(source: string): GuardSimulationRow[] {
+export async function simulateGuardOutcomes(source: string): Promise<GuardSimulationRow[]> {
 	const badFullBody = simulateBadFullBodyTranslation(source);
-	// eslint-disable-next-line @typescript-eslint/no-deprecated -- fixture helper uses full-document extraction
-	const extraction = extractSegments(source);
-	const segmentOnly = simulateSegmentOnlyTranslation(source, extraction.segments);
+	const segmentOnly = await mockTranslateWithProductionCleanup(source, (text) => `${text}ü`);
 
 	const fullBodyIssues = collectPostTranslationValidationIssues(source, badFullBody);
 	const segmentIssues = collectPostTranslationValidationIssues(source, segmentOnly);

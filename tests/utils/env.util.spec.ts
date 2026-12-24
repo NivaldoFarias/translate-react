@@ -67,6 +67,31 @@ describe("Environment Utilities", () => {
 			expect(env.LLM_API_BASE_URL).toBe("https://openrouter.ai/api/v1");
 		});
 
+		test("parses LLM_FALLBACK_MODELS as a trimmed list, skipping empty entries", () => {
+			const env = validateEnv({
+				...validEnv,
+				LLM_FALLBACK_MODELS: " z-ai/glm-5.3:free, ,google/gemini-3.1-flash-lite ",
+			} as unknown as typeof validEnv);
+
+			expect(env.LLM_FALLBACK_MODELS).toEqual([
+				"z-ai/glm-5.3:free",
+				"google/gemini-3.1-flash-lite",
+			]);
+		});
+
+		test.each([[""], [undefined]])(
+			"uses no fallback models and the default request timeout for %p",
+			(value) => {
+				const env = validateEnv({
+					...validEnv,
+					LLM_FALLBACK_MODELS: value,
+					LLM_REQUEST_TIMEOUT_MS: value,
+				} as unknown as typeof validEnv);
+
+				expect([env.LLM_FALLBACK_MODELS, env.LLM_REQUEST_TIMEOUT_MS]).toEqual([[], 300_000]);
+			},
+		);
+
 		test("should use defaults when optional OpenRouter header env vars are empty strings", () => {
 			const envWithEmptyHeaders = {
 				...validEnv,
